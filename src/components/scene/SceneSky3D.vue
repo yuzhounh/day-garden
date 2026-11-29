@@ -25,8 +25,10 @@ let motionQuery: MediaQueryList | null = null
 const body = computed(() => ({ x: props.sun.x, y: props.sun.top + (1 - props.state.altitude) * props.sun.travel, r: props.sun.r }))
 const stateKey = computed(() => {
   const s = props.state
-  return [s.sky, s.phase, s.season, s.wind, s.warm, s.moon.toFixed(2), props.dark].join('|')
+  return [s.sky, s.phase, s.season, s.wind, s.warm, s.moon.toFixed(2), s.dayProgress?.toFixed(2), props.dark].join('|')
 })
+
+function syncActivity() { world.value?.setActive(props.active && !document.hidden) }
 
 function onMotion(event: MediaQueryListEvent) { world.value?.setReducedMotion(event.matches) }
 
@@ -41,7 +43,8 @@ onMounted(async () => {
     instance.setReducedMotion(motionQuery.matches)
     instance.setLayout(props.width, props.height, body.value)
     instance.setState(props.state, props.dark)
-    instance.setActive(props.active)
+    document.addEventListener('visibilitychange', syncActivity)
+    syncActivity()
     ready.value = true
     emit('ready')
   } catch (error) {
@@ -52,13 +55,14 @@ onMounted(async () => {
 
 watch(() => [props.width, props.height, body.value.x, Math.round(body.value.y), body.value.r], () => world.value?.setLayout(props.width, props.height, body.value))
 watch(stateKey, () => world.value?.setState(props.state, props.dark))
-watch(() => props.active, active => world.value?.setActive(active))
+watch(() => props.active, syncActivity)
 for (const kind of ['lightning', 'meteor'] as const) {
   watch(() => props.events[kind], (token, previous) => { if (token && token !== previous) world.value?.fire(kind) })
 }
 
 onUnmounted(() => {
   disposed = true
+  document.removeEventListener('visibilitychange', syncActivity)
   motionQuery?.removeEventListener('change', onMotion)
   world.value?.dispose()
   world.value = null

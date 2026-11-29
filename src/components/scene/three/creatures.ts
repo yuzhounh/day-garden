@@ -1,5 +1,6 @@
 import * as THREE from 'three'
-import { type Kit, clamp, easeInOut, lerp, radialTexture, seeded } from './common'
+import { type Kit, clamp, easeInOut, lerp, radialTexture, seeded, smoothstep } from './common'
+import { MAIN_TREE_SCALE } from '../geometry'
 import { TREE, groundHeight, riverFlow, riverPoint, trunkRadius } from './garden-models'
 
 /**
@@ -103,7 +104,7 @@ export class Squirrel {
 
   /** 树干表面上高度 h 处、在当前一侧（side）的点 */
   private onTrunk(h: number, out: THREE.Vector3) {
-    return out.copy(this.treeBase).addScaledVector(this.side, trunkRadius(h) + 0.03).setY(this.treeBase.y + h)
+    return out.copy(this.treeBase).addScaledVector(this.side, trunkRadius(h / MAIN_TREE_SCALE) * MAIN_TREE_SCALE + 0.03).setY(this.treeBase.y + h)
   }
 
   private bezier(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, u: number, out: THREE.Vector3, tangent: THREE.Vector3) {
@@ -161,7 +162,7 @@ export class Squirrel {
     const t = this.t
     const p = new THREE.Vector3()
     const dir = new THREE.Vector3()
-    const top = TREE.height + 0.4
+    const top = (TREE.height + 0.4) * MAIN_TREE_SCALE
     if (this.mode === 'up') {
       const runEnd = 3.0
       const turnEnd = 3.45
@@ -582,6 +583,7 @@ export class Duck {
     beak.position.set(0.3, 0.29, 0)
     this.object.add(beak)
     this.object.add(kit.blob([0.08, 0.04, 0.09], 0x6d5a45, [-0.2, 0.1, 0]))
+    this.update(0, 0, 1)
   }
 
   private wake = 0
@@ -591,8 +593,11 @@ export class Duck {
     const a = this.angle
     const t = 0.62 + 0.28 * (0.5 + 0.5 * Math.sin(a))
     const p = riverPoint(t, 0.4 * Math.sin(a * 2.3 + 1), 0.05 + Math.sin(time * 1.6 + a) * 0.012)
+    const heading = dt ? p.clone().sub(this.object.position) : riverFlow(t).multiplyScalar(Math.sign(Math.cos(a)))
+    const yaw = Math.atan2(-heading.z, heading.x)
+    const delta = yaw - this.object.rotation.y
+    this.object.rotation.y += Math.atan2(Math.sin(delta), Math.cos(delta)) * (dt ? 1 - Math.exp(-dt * 4) : 1)
     this.object.position.copy(p)
-    orient(this.object, riverFlow(t).multiplyScalar(Math.cos(a) >= 0 ? 1 : -1))
     this.wake += dt
     if (this.wake > 1.6) { this.wake = 0; this.onWake(p) }
   }
@@ -666,7 +671,8 @@ export class Ripples {
   rain(intensity: number, dt: number) {
     if (intensity <= 0) return
     const expected = intensity * dt * 6
-    for (let k = 0; k < Math.floor(expected) + (Math.random() < expected % 1 ? 1 : 0); k++) {
+    const count = Math.floor(expected) + (Math.random() < expected % 1 ? 1 : 0)
+    for (let k = 0; k < count; k++) {
       this.spawn(riverPoint(0.35 + Math.random() * 0.65, (Math.random() * 2 - 1) * 0.85, 0), 0.25, 1.1)
     }
   }
@@ -762,33 +768,78 @@ export class FallingLeaves {
   }
 }
 
-/** 烟囱炊烟：冷天与傍晚升起，随风飘斜 */
+function smokePuffTexture() {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 64
+  const ctx = canvas.getContext('2d')!
+  // 偏心的薄烟边缘围绕一个较密的中心；相邻烟团的旋转和扩散各自独立。
+  const lobes = [
+    [32, 32, 31, 0.27], [30, 36, 20, 0.95], [21, 27, 16, 0.65],
+    [42, 24, 17, 0.65], [34, 17, 12, 0.40],
+  ] as const
+  for (const [x, y, radius, opacity] of lobes) {
+    const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius)
+    gradient.addColorStop(0, `rgba(233,233,233,${opacity})`)
+    gradient.addColorStop(0.46, `rgba(233,233,233,${opacity * 0.62})`)
+    gradient.addColorStop(1, 'rgba(233,233,233,0)')
+    ctx.fillStyle = gradient
+    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  return texture
+}
+
+/** 烟囱炊烟：先直升，再随风卷起、扩散。 */
 export class Smoke {
   object = new THREE.Group()
-  private puffs: { sprite: THREE.Sprite; t: number }[] = []
+  private puffs: { sprite: THREE.Sprite; age: number; variation: number }[] = []
   enabled = false
-  private origin: THREE.Vector3
+  private readonly lifetime = 5.6
+  private elapsed = 0
+  private breeze = 0
 
   /** 夜里炊烟偏暗，不在暗处发白 */
   setTint(color: number) { this.puffs.forEach(p => (p.sprite.material as THREE.SpriteMaterial).color.setHex(color)) }
 
   constructor(origin: THREE.Vector3) {
-    this.origin = origin
-    const texture = radialTexture([[0, 'rgba(235,235,235,0.9)'], [0.5, 'rgba(225,225,225,0.4)'], [1, 'rgba(220,220,220,0)']], 64)
-    for (let i = 0; i < 9; i++) {
+    this.object.position.copy(origin)
+    this.object.visible = false
+    const texture = smokePuffTexture()
+    const count = 16
+    const rand = seeded(29)
+    for (let i = 0; i < count; i++) {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0 }))
       this.object.add(sprite)
-      this.puffs.push({ sprite, t: (i / 9) * 4.5 })
+      this.puffs.push({ sprite, age: i / count * this.lifetime, variation: rand() - 0.5 })
     }
   }
 
-  update(dt: number, wind: number) {
+  update(dt: number, wind: number, still = false) {
+    if (!this.enabled) { this.object.visible = false; return }
+    if (!this.object.visible || still) this.breeze = wind
+    else this.breeze = lerp(this.breeze, wind, 1 - Math.exp(-dt * 0.85))
+    this.object.visible = true
+    this.elapsed += dt
     for (const puff of this.puffs) {
-      puff.t = (puff.t + dt) % 4.5
-      const u = puff.t / 4.5
-      puff.sprite.position.set(this.origin.x + u * (0.4 + wind * 4), this.origin.y + u * 2.4, this.origin.z)
-      puff.sprite.scale.setScalar(0.35 + u * 1.1)
-      ;(puff.sprite.material as THREE.SpriteMaterial).opacity = this.enabled ? Math.sin(u * Math.PI) * 0.55 : 0
+      puff.age = (puff.age + dt) % this.lifetime
+      const u = puff.age / this.lifetime
+      const birth = this.elapsed - puff.age
+      // 先靠浮力竖直上升；烟团脱离烟口后，侧风才逐渐接管。
+      const driftAge = Math.max(0, (u - 0.19) / 0.81)
+      const gust = 1 + 0.18 * Math.sin(birth * 0.82)
+      const downwind = driftAge * driftAge * (2 - driftAge) * (0.25 + this.breeze * 6.2 * gust)
+      const spread = smoothstep(0.20, 0.92, u)
+      const roll = Math.sin(birth * 1.3 + u * 3.6) + 0.36 * Math.sin(birth * 0.67 - u * 5.2)
+      const x = downwind + spread * (roll * 0.52 + puff.variation * 0.32)
+      const y = 2.95 * u * (1.20 - 0.20 * u) - 0.10 * (1 - spread)
+      const z = spread * (0.21 * Math.sin(birth * 0.86 + u * 3.2) + puff.variation * 0.14)
+      puff.sprite.position.set(x, y, z)
+      const billow = spread * (1.08 + 0.16 * roll + puff.variation * 0.32)
+      puff.sprite.scale.set(0.41 + 0.38 * u + 1.40 * billow, 0.44 + 0.54 * u + 0.77 * billow, 1)
+      puff.sprite.material.rotation = puff.variation * 1.7 + spread * 0.55 * roll
+      const density = smoothstep(0, 0.055, u) * (1 - smoothstep(0.22, 1, u))
+      puff.sprite.material.opacity = density * (0.83 + puff.variation * spread * 0.16)
     }
   }
 }

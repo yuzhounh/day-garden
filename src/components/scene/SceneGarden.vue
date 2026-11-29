@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import type { SceneEvent, SceneState, Season } from '../../services/scene'
-import { OAK_PERCH, OAK_SIZE, PINE_SIZE, SAPLING_SCALE, gardenLayout, leafPath, seeded } from './geometry'
+import { GARDEN_OFFSET_Y, MAIN_TREE_SCALE, OAK_PERCH, OAK_SIZE, PINE_SIZE, SAPLING_SCALE, gardenLayout, leafPath, seeded } from './geometry'
 
 /**
  * 页底花园：花草树木与飞禽走兽都在这里。
@@ -24,6 +24,7 @@ const snowy = computed(() => s.value.sky === 'snow')
 const season = computed(() => s.value.season)
 const bare = computed(() => season.value === 'winter')
 const sc = computed(() => g.value.scale)
+const oakScale = computed(() => sc.value * MAIN_TREE_SCALE)
 
 const f1 = (v: number) => v.toFixed(1)
 const smooth = (t: number) => { const x = Math.min(1, Math.max(0, t)); return x * x * (3 - 2 * x) }
@@ -149,7 +150,7 @@ const paws = computed(() => {
 
 /** 落叶乔木：右侧一棵大树，宽屏时中段再加一棵小树 */
 const broadleaves = computed(() => {
-  const trees = [{ ...g.value.oak, size: OAK_SIZE * sc.value, main: true }]
+  const trees = [{ ...g.value.oak, size: OAK_SIZE * oakScale.value, main: true }]
   if (g.value.sapling) trees.push({ ...g.value.sapling, size: OAK_SIZE * sc.value * SAPLING_SCALE, main: false })
   return trees.map(t => ({ ...t, style: { left: t.x - t.size / 2 + 'px', top: t.base - t.size + 'px', width: t.size + 'px', height: t.size + 'px' } }))
 })
@@ -159,7 +160,7 @@ const pineStyle = computed(() => ({
   width: PINE_SIZE.w * sc.value + 'px',
   height: PINE_SIZE.h * sc.value + 'px',
 }))
-const perchStyle = computed(() => ({ left: OAK_PERCH.x * sc.value + 'px', top: OAK_PERCH.y * sc.value + 'px' }))
+const perchStyle = computed(() => ({ left: OAK_PERCH.x * oakScale.value + 'px', top: OAK_PERCH.y * oakScale.value + 'px' }))
 const showBird = computed(() => lit.value && !wet.value && s.value.wind < 2)
 const showOwl = computed(() => !lit.value && !wet.value && s.value.wind < 2)
 
@@ -183,7 +184,7 @@ const pseudo = (token: number, salt: number) => ((token * 9301 + salt * 49297) %
 const flockY = computed(() => 8 + pseudo(props.events.birds ?? 1, 5) * 26)
 const leafStart = computed(() => ({
   x: g.value.oak.x + (pseudo(props.events.leaf ?? 1, 3) - 0.5) * 90 * sc.value,
-  y: g.value.oak.base - 118 * sc.value,
+  y: g.value.oak.base - 118 * oakScale.value,
 }))
 const hedgehogStart = computed(() => Math.max(10, Math.min(props.width - 400, pseudo(props.events.hedgehog ?? 1, 13) * props.width)))
 const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 30))
@@ -193,13 +194,31 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
   <div
     class="scene-garden"
     :class="[`season-${season}`, `wind-${s.wind}`, `phase-${s.phase}`, { 'is-paused': !active, snowy, wet }]"
-    :style="{ height: height + 'px' }"
+    :style="{ height: height + 'px', transform: `translateY(${GARDEN_OFFSET_Y}px)` }"
   >
     <!-- 远景：山丘与树影 -->
     <svg class="garden-svg" :width="width" :height="height" :viewBox="`0 0 ${width} ${height}`">
       <path class="hill-back" :d="hillBack" />
       <path class="far-trees" :d="farTrees" />
       <path class="hill-mid" :d="hillMid" />
+    </svg>
+
+    <svg class="garden-svg" :width="width" :height="height" :viewBox="`0 0 ${width} ${height}`">
+      <defs>
+        <g :id="`${uid}-bamboo-spray`" fill="#5b8057">
+          <path d="M0 0Q9-5 20-4" fill="none" stroke="#72845a" stroke-width=".8"/>
+          <path d="M5-2Q7-7 14-9Q10-4 5-2ZM9-3Q15-3 18 3Q12 0 9-3ZM13-4Q16-9 23-9Q19-4 13-4ZM16-4Q23-5 29-2Q22 0 16-4Z"/>
+        </g>
+      </defs>
+      <g v-for="(fraction, cluster) in [0.011, 0.046, 0.081]" :key="fraction"
+        :transform="`translate(${width * fraction} ${ridgeY(width * fraction) + 2}) scale(${sc})`">
+        <g v-for="i in (cluster === 1 ? 5 : 4)" :key="i"
+          :transform="`translate(${(i - 2.5) * 2.8} ${(i % 3) * 1.4}) rotate(${(i - 2.5) * 2.1}) scale(${0.82 + ((i * 7 + cluster * 3) % 11) * 0.036})`">
+          <path d="M0 0Q0-66 3-131" fill="none" stroke="#718857" stroke-width="1.9"/>
+          <path d="M-1-15h2.6M-.7-30h2.6M-.4-45h2.6M-.1-60h2.6M.2-75h2.4M.6-90h2.3M1.2-105h2.2M1.7-119h2.1" stroke="#a4b580" stroke-width="1"/>
+          <use v-for="j in 4" :key="j" :href="`#${uid}-bamboo-spray`" :transform="`translate(${j * 0.65} ${-69 - j * 14}) scale(${(i+j)%2 ? 0.78 : -0.78} 0.90)`"/>
+        </g>
+      </g>
     </svg>
 
     <!-- 常青松 -->
@@ -216,6 +235,10 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
     <div v-for="tree in broadleaves" :key="tree.main ? 'oak' : 'sapling'" class="tree oak" :class="{ sapling: !tree.main }" :style="tree.style">
       <svg :viewBox="`0 0 ${OAK_SIZE} ${OAK_SIZE}`">
         <path class="bark" d="M76 170C79 158 80 140 80 122 80 108 76 98 66 88L70 84C78 91 82 98 84 106 87 96 93 88 104 80L107 84C97 93 92 104 91 120 90 140 92 158 96 170Z" />
+        <g fill="none" stroke-linecap="round" stroke-width=".85">
+          <path d="M79 167Q82 151 81.7 141M82.1 136Q83.8 118 80 108M88 160Q85 142 87 132M90 121Q88 108 97 94" stroke="#362d24" opacity=".34" />
+          <path d="M83.7 166Q85.5 151 84.2 145M87.8 133Q89.5 119 88 115" stroke="#ead1a9" opacity=".27" />
+        </g>
         <path v-if="tree.main" class="branch" d="M81 116C70 111 56 108 36 109" />
         <template v-if="bare">
           <path class="branch" d="M66 88C58 74 52 62 48 48M66 88C68 70 72 56 74 40M104 80C110 66 118 54 128 44M104 80C102 64 100 50 96 36" />
@@ -276,7 +299,7 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
 
       <!-- 雨天：树冠下滴落的水珠 -->
       <template v-if="wet && tree.main">
-        <span v-for="(p, i) in [[58, 104], [98, 108], [128, 100]]" :key="'drip' + i" class="drip" :style="{ left: p[0] * sc + 'px', top: p[1] * sc + 'px', animationDelay: i * 0.9 + 's' }"></span>
+        <span v-for="(p, i) in [[58, 104], [98, 108], [128, 100]]" :key="'drip' + i" class="drip" :style="{ left: p[0] * oakScale + 'px', top: p[1] * oakScale + 'px', animationDelay: i * 0.9 + 's' }"></span>
       </template>
     </div>
 
@@ -479,7 +502,7 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
       </svg>
     </div>
 
-    <div v-if="events.squirrel" :key="'squirrel' + events.squirrel" class="squirrel" :style="{ left: g.oak.x + 6 * sc + 'px', top: g.oak.base - 2 + 'px', '--run': squirrelRun + 'px', '--climb': -64 * sc + 'px' }">
+    <div v-if="events.squirrel" :key="'squirrel' + events.squirrel" class="squirrel" :style="{ left: g.oak.x + 6 * sc + 'px', top: g.oak.base - 2 + 'px', '--run': squirrelRun + 'px', '--climb': -64 * oakScale + 'px' }">
       <svg viewBox="-14 -17 28 18" width="24" height="16">
         <path class="sq-tail" d="M6-2C14-4 16-14 10-16 6-17 4-12 7-9 9-7 8-4 6-2Z" />
         <ellipse class="sq-body" cy="-5" rx="6" ry="4.5" />

@@ -27,7 +27,6 @@
 - **47 Botanical & Phenological Guides**: Year-round coverage of plants, phenology, observation tips, and habitats.
 - **Wellness & Daily Rituals**: 44 health reminders, 28 lifestyle recommendations, 116 workout suggestions, 103 quotes, 155 cultural sights, and 3 daily habits with persistent tracking across calendar dates.
 - **Cloudflare Ecosystem Backend**: Seamless account login via Google OAuth or Email/Password, backed by Cloudflare Pages `_worker.js` and Cloudflare D1 serverless database.
-- **1-Click Bilingual Switching**: Seamlessly toggle between Simplified Chinese and English via top navbar button or mobile drawer quick settings (`[L]` shortcut).
 
 ## Local Development
 

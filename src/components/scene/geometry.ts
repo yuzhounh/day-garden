@@ -55,6 +55,8 @@ export function leafPath(s: number): string {
 /** 大树插画（170×170，树根在底边中点）中侧枝上的落脚点 */
 export const OAK_SIZE = 170
 export const SAPLING_SCALE = 0.58
+export const MAIN_TREE_SCALE = 1.18
+export const GARDEN_OFFSET_Y = 30
 export const OAK_PERCH = { x: 46, y: 107 }
 export const PINE_SIZE = { w: 80, h: 130 }
 
@@ -89,8 +91,9 @@ export function gardenLayout(width: number, height: number): GardenLayout {
   const scale = narrow ? 0.78 : 1
   const ridge = height - 46
   const base = ridge + 4
+  const oakScale = scale * MAIN_TREE_SCALE
   const oak = { x: Math.round(width * (narrow ? 0.78 : 0.8)), base }
-  const pine = { x: Math.round(width * 0.1), base }
+  const pine = { x: Math.round(width * 0.123), base }
   const fence = { x: Math.round(width * 0.3), w: narrow ? 52 : 76 }
   const tallStart = fence.x + fence.w + (narrow ? 8 : 12)
   const tall = (narrow ? [0, 12] : [0, 14, 27]).map(dx => tallStart + dx)
@@ -104,7 +107,7 @@ export function gardenLayout(width: number, height: number): GardenLayout {
     oak,
     sapling: width >= 900 ? { x: Math.round(width * 0.61), base } : null,
     pine,
-    perch: { x: oak.x + (OAK_PERCH.x - OAK_SIZE / 2) * scale, y: base + (OAK_PERCH.y - OAK_SIZE) * scale },
+    perch: { x: oak.x + (OAK_PERCH.x - OAK_SIZE / 2) * oakScale, y: base + (OAK_PERCH.y - OAK_SIZE) * oakScale },
     fence,
     tall,
     shrubs,

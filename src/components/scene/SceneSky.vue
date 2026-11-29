@@ -106,6 +106,7 @@ const tint = computed(() => {
     rain: 'var(--tint-rain)', storm: 'var(--tint-storm)', snow: 'var(--tint-snow)',
   }
   const w = weather[s.value.sky]
+  if (!w && s.value.phase === 'day') layers.push('linear-gradient(to bottom, var(--tint-day), transparent 90%)')
   if (w) layers.push(`linear-gradient(to bottom, ${w}, transparent 92%)`)
   if (s.value.phase !== 'day') layers.push(`linear-gradient(to bottom, var(--tint-${s.value.phase}), transparent 94%)`)
   return layers.join(', ') || 'none'
@@ -353,6 +354,7 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
   --cloud-1-bottom: #cfd6df;
   --cloud-2-top: #d3d9e1;
   --cloud-2-bottom: #a9b2be;
+  --tint-day: rgba(126, 184, 218, .31);
   --tint-grey: rgba(140, 150, 165, .16);
   --tint-fog: rgba(190, 198, 206, .28);
   --tint-rain: rgba(112, 128, 150, .22);
@@ -376,6 +378,7 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
   mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 130px), transparent 100%);
 }
 .dark .scene-sky {
+  --tint-day: rgba(75, 120, 147, .20);
   --sun-core: #e9b75e;
   --sun-core-hi: #f8dc9c;
   --sun-glow: #e8b766;

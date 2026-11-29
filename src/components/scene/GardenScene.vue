@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import type { WeatherDay } from '../../types'
 import { useCurrentTime } from '../../services/day'
 import {
@@ -159,6 +159,16 @@ function queueEvent(delay: number) {
   }, delay)
 }
 
+function syncEventTimer() {
+  if (document.hidden || reducedMotion.value || !(skyVisible.value || groundVisible.value)) {
+    window.clearTimeout(eventTimer)
+    eventTimer = 0
+  } else if (!eventTimer) {
+    queueEvent(preview ? 2500 : 8000)
+  }
+}
+watch([skyVisible, groundVisible, reducedMotion], syncEventTimer)
+
 function onMotionChange(event: MediaQueryListEvent) { reducedMotion.value = event.matches }
 
 onMounted(() => {
@@ -191,12 +201,15 @@ onMounted(() => {
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   void document.fonts?.ready.then(schedule)
   schedule()
-  queueEvent(preview ? 2500 : 8000)
+  document.addEventListener('visibilitychange', syncEventTimer)
+  syncEventTimer()
   // 预览模式下提供一个调试入口，便于逐帧检查动画：window.__gardenScene.fire('squirrel')
   if (preview) (window as unknown as { __gardenScene?: unknown }).__gardenScene = { fire }
 })
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', syncEventTimer)
+  if (preview) delete (window as { __gardenScene?: unknown }).__gardenScene
   cancelAnimationFrame(frame)
   resizeObserver?.disconnect()
   textObserver?.disconnect()

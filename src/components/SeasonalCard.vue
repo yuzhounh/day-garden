@@ -4,7 +4,6 @@ import { Flower2, MapPin, ArrowUpRight, RefreshCw, BookOpen, Search } from 'luci
 import type { SeasonBloom } from '../types'
 import DetailModal from './DetailModal.vue'
 import BotanicalArt from './BotanicalArt.vue'
-import BotanicalIcon from './BotanicalIcon.vue'
 import ScentIcon from './ScentIcon.vue'
 import rawSeasons from '../data/seasons-bloom.json'
 
@@ -36,10 +35,8 @@ const filteredBlooms = computed(() => {
 function monthRange(months: number[]) {
   return months[0] + '—' + (months[0]! > months[months.length - 1]! ? '次年 ' : '') + months[months.length - 1] + ' 月'
 }
-const activeBloomName = ref<string | null>(props.bloom.name)
 function selectBloomItem(item: SeasonBloom) {
   emit('select-bloom', item)
-  activeBloomName.value = item.name
 }
 </script>
 
@@ -70,7 +67,7 @@ function selectBloomItem(item: SeasonBloom) {
         <h3>{{ bloom.name }}</h3>
         <p>{{ bloom.description }}</p>
       </div>
-      <BotanicalArt :name="bloom.name" :color="bloom.color" />
+      <BotanicalArt :bloom="bloom" />
     </div>
 
     <div class="bloom-observation">
@@ -104,6 +101,7 @@ function selectBloomItem(item: SeasonBloom) {
           <span class="pill peach mb-2"><span class="status-dot"></span>{{ bloom.status }}</span>
           <p class="text-base text-secondary leading-relaxed mt-2">{{ bloom.description }}</p>
         </div>
+        <BotanicalArt :bloom="bloom" />
       </div>
       <div class="reading-note">
         <span class="eyebrow flex items-center gap-1.5"><ScentIcon :size="14" />物候微观观察与嗅觉感知</span>
@@ -158,7 +156,7 @@ function selectBloomItem(item: SeasonBloom) {
           :key="item.name"
           class="p-3 rounded-xl border border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-800/30 transition flex items-stretch"
         >
-          <BotanicalIcon :name="item.name" :color="item.color" class="shrink-0 mr-3" />
+          <BotanicalArt :bloom="item" thumbnail class="bloom-thumbnail" />
           <div class="bloom-body flex-1 min-w-0 flex flex-col h-full">
             <div class="flex items-center justify-between">
               <h3>
@@ -167,10 +165,10 @@ function selectBloomItem(item: SeasonBloom) {
               </h3>
               <button
                 class="set-featured-btn"
-                :class="{ active: (activeBloomName || bloom.name) === item.name }"
+                :class="{ active: bloom.name === item.name }"
                 @click.stop="selectBloomItem(item)"
               >
-                <span>{{ (activeBloomName || bloom.name) === item.name ? '✓ 当前花信' : '设为当前花信' }}</span>
+                <span>{{ bloom.name === item.name ? '✓ 当前花信' : '设为当前花信' }}</span>
               </button>
             </div>
             <p>{{ item.description }}</p>

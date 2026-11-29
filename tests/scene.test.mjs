@@ -128,7 +128,7 @@ test('The garden keeps its trees, fence and puddle apart and inside the page', a
   const { geometry } = await load()
   for (const [width, height] of [[1440, 212], [1920, 212], [768, 212], [390, 176], [320, 176]]) {
     const g = geometry.gardenLayout(width, height)
-    const oakHalf = (geometry.OAK_SIZE / 2) * g.scale * 0.85
+    const oakHalf = (geometry.OAK_SIZE / 2) * g.scale * geometry.MAIN_TREE_SCALE * 0.85
     const pineHalf = (geometry.PINE_SIZE.w / 2) * g.scale
     assert.equal(g.ridge, height - 46)
     assert.ok(g.pine.x - pineHalf >= 0 && g.oak.x + oakHalf <= width + 4, `${width}: trees stay on the page`)
@@ -138,7 +138,7 @@ test('The garden keeps its trees, fence and puddle apart and inside the page', a
     assert.ok(g.puddle.x + g.puddle.rx < g.oak.x - oakHalf * 0.4, `${width}: the puddle is not under the big tree`)
     assert.ok(g.perch.y < g.oak.base && g.perch.x < g.oak.x, `${width}: the perch is on the left branch of the big tree`)
     if (g.sapling) {
-      const saplingHalf = oakHalf * geometry.SAPLING_SCALE
+      const saplingHalf = (geometry.OAK_SIZE / 2) * g.scale * 0.85 * geometry.SAPLING_SCALE
       assert.ok(g.sapling.x - saplingHalf > g.puddle.x + g.puddle.rx && g.sapling.x + saplingHalf < g.oak.x - oakHalf, `${width}: the sapling has its own space`)
     }
     assert.equal(g.narrow, width < 600)
@@ -219,6 +219,17 @@ test('3D environment: day progress drives the sun side, seasons drive colours, a
   }
   assert.ok(scene.sceneEventsFor({ sky: 'clear', phase: 'day', season: 'summer', wind: 0, moon: 0.5, altitude: 0.8, dayProgress: 0.5, warm: true, live: true }).includes('fish'))
   assert.ok(!scene.sceneEventsFor({ sky: 'clear', phase: 'day', season: 'winter', wind: 0, moon: 0.5, altitude: 0.8, dayProgress: 0.5, warm: false, live: true }).includes('fish'), 'the lake is frozen in winter')
+})
+
+test('The nearest strip of garden terrain fills the lower edge of narrow viewports', async () => {
+  const { env } = await load3d()
+  for (const width of [320, 390, 600]) {
+    const { position, target, fov } = env.gardenRig(width / 260)
+    const pitch = Math.atan2(position[1] - target[1], position[2] - target[2])
+    const bottomAngle = pitch + fov * Math.PI / 360
+    const groundZ = position[2] - position[1] / Math.tan(bottomAngle)
+    assert.ok(groundZ < 14, `the foreground grid ends at z=14 at width ${width}`)
+  }
 })
 
 async function load3d() {

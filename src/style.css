@@ -68,192 +68,25 @@
   ::selection { background: #cce3d3; color: #163020; }
 }
 /* 页底留出天气画卷的花园（草木与小动物）；GardenScene 按这里的留白决定花园高度 */
-.garden-app { position: relative; min-height: 100vh; isolation: isolate; padding-bottom: 284px; }
+.garden-app { position: relative; min-height: 100vh; isolation: isolate; padding-bottom: 324px; }
 .ambient-background {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: -1;
-  background: var(--bg-main);
-  overflow: hidden;
+  background-color: var(--bg-main);
+  background-image:
+    radial-gradient(ellipse at 8% 64%, var(--wash-leaf), transparent 58%),
+    radial-gradient(ellipse at 94% 40%, var(--wash-sun), transparent 53%),
+    linear-gradient(154deg, var(--wash-sky), transparent 58%);
+  --wash-leaf: #bad5c7;
+  --wash-sun: #f2ddc2;
+  --wash-sky: #d2e6ec;
 }
-.ambient-background::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.024;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
-  background-repeat: repeat;
-  mix-blend-mode: overlay;
-}
-.ambient-background > span {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(70px);
-  pointer-events: none;
-  will-change: transform;
-  transform: translate3d(0, 0, 0);
-  backface-visibility: hidden;
-  contain: paint;
-}
-.ambient-sage {
-  width: 760px;
-  height: 760px;
-  left: -80px;
-  top: 4%;
-  background: radial-gradient(
-    circle at center,
-    rgba(135, 185, 152, 0.42) 0%,
-    rgba(135, 185, 152, 0.37) 16%,
-    rgba(135, 185, 152, 0.28) 32%,
-    rgba(135, 185, 152, 0.18) 48%,
-    rgba(135, 185, 152, 0.10) 64%,
-    rgba(135, 185, 152, 0.04) 80%,
-    rgba(135, 185, 152, 0.01) 92%,
-    transparent 100%
-  );
-  animation: float-drift-1 28s ease-in-out infinite alternate;
-}
-.ambient-peach {
-  width: 860px;
-  height: 860px;
-  right: -100px;
-  top: 18%;
-  background: radial-gradient(
-    circle at center,
-    rgba(227, 172, 111, 0.38) 0%,
-    rgba(227, 172, 111, 0.33) 16%,
-    rgba(227, 172, 111, 0.25) 32%,
-    rgba(227, 172, 111, 0.16) 48%,
-    rgba(227, 172, 111, 0.09) 64%,
-    rgba(227, 172, 111, 0.035) 80%,
-    rgba(227, 172, 111, 0.008) 92%,
-    transparent 100%
-  );
-  animation: float-drift-2 35s ease-in-out infinite alternate -9s;
-}
-.ambient-lavender {
-  width: 800px;
-  height: 800px;
-  left: 15%;
-  bottom: 4%;
-  background: radial-gradient(
-    circle at center,
-    rgba(171, 154, 209, 0.36) 0%,
-    rgba(171, 154, 209, 0.31) 16%,
-    rgba(171, 154, 209, 0.23) 32%,
-    rgba(171, 154, 209, 0.15) 48%,
-    rgba(171, 154, 209, 0.08) 64%,
-    rgba(171, 154, 209, 0.03) 80%,
-    rgba(171, 154, 209, 0.008) 92%,
-    transparent 100%
-  );
-  animation: float-drift-3 42s ease-in-out infinite alternate -17s;
-}
-.ambient-sky {
-  width: 740px;
-  height: 740px;
-  right: 18%;
-  bottom: 12%;
-  background: radial-gradient(
-    circle at center,
-    rgba(141, 172, 198, 0.34) 0%,
-    rgba(141, 172, 198, 0.29) 16%,
-    rgba(141, 172, 198, 0.21) 32%,
-    rgba(141, 172, 198, 0.13) 48%,
-    rgba(141, 172, 198, 0.07) 64%,
-    rgba(141, 172, 198, 0.025) 80%,
-    rgba(141, 172, 198, 0.006) 92%,
-    transparent 100%
-  );
-  animation: float-drift-4 31s ease-in-out infinite alternate -23s;
-}
-.dark .ambient-sage {
-  background: radial-gradient(
-    circle at center,
-    rgba(75, 135, 95, 0.30) 0%,
-    rgba(75, 135, 95, 0.25) 16%,
-    rgba(75, 135, 95, 0.18) 32%,
-    rgba(75, 135, 95, 0.11) 48%,
-    rgba(75, 135, 95, 0.05) 64%,
-    rgba(75, 135, 95, 0.015) 80%,
-    transparent 100%
-  );
-}
-.dark .ambient-peach {
-  background: radial-gradient(
-    circle at center,
-    rgba(185, 125, 60, 0.24) 0%,
-    rgba(185, 125, 60, 0.19) 16%,
-    rgba(185, 125, 60, 0.13) 32%,
-    rgba(185, 125, 60, 0.08) 48%,
-    rgba(185, 125, 60, 0.035) 64%,
-    rgba(185, 125, 60, 0.01) 80%,
-    transparent 100%
-  );
-}
-.dark .ambient-lavender {
-  background: radial-gradient(
-    circle at center,
-    rgba(125, 105, 165, 0.24) 0%,
-    rgba(125, 105, 165, 0.19) 16%,
-    rgba(125, 105, 165, 0.13) 32%,
-    rgba(125, 105, 165, 0.08) 48%,
-    rgba(125, 105, 165, 0.035) 64%,
-    rgba(125, 105, 165, 0.01) 80%,
-    transparent 100%
-  );
-}
-.dark .ambient-sky {
-  background: radial-gradient(
-    circle at center,
-    rgba(90, 135, 170, 0.22) 0%,
-    rgba(90, 135, 170, 0.17) 16%,
-    rgba(90, 135, 170, 0.12) 32%,
-    rgba(90, 135, 170, 0.07) 48%,
-    rgba(90, 135, 170, 0.03) 64%,
-    rgba(90, 135, 170, 0.008) 80%,
-    transparent 100%
-  );
-}
-
-@keyframes float-drift-1 {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  28% { transform: translate3d(95px, 65px, 0) scale(1.08); }
-  58% { transform: translate3d(40px, 130px, 0) scale(0.95); }
-  84% { transform: translate3d(-75px, 75px, 0) scale(1.04); }
-  100% { transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@keyframes float-drift-2 {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  24% { transform: translate3d(-85px, -75px, 0) scale(0.96); }
-  52% { transform: translate3d(-130px, 65px, 0) scale(1.09); }
-  78% { transform: translate3d(55px, 95px, 0) scale(1.03); }
-  100% { transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@keyframes float-drift-3 {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  32% { transform: translate3d(110px, -95px, 0) scale(1.08); }
-  64% { transform: translate3d(-95px, -55px, 0) scale(0.94); }
-  86% { transform: translate3d(55px, 65px, 0) scale(1.04); }
-  100% { transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@keyframes float-drift-4 {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  26% { transform: translate3d(-105px, -65px, 0) scale(1.06); }
-  56% { transform: translate3d(-55px, 85px, 0) scale(0.95); }
-  82% { transform: translate3d(85px, 45px, 0) scale(1.05); }
-  100% { transform: translate3d(0, 0, 0) scale(1); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ambient-background > span {
-    animation: none !important;
-  }
+.dark .ambient-background {
+  --wash-leaf: #243f39;
+  --wash-sun: #3b3230;
+  --wash-sky: #253545;
 }
 
 .garden-shell { width: min(1120px, calc(100% - 80px)); margin: 0 auto; }
@@ -264,6 +97,43 @@
   -webkit-backdrop-filter: blur(20px) saturate(160%);
   box-shadow: var(--card-shadow);
   transition: box-shadow .25s ease, border-color .25s ease;
+}
+/* 正文卡片共享磨砂玻璃。静态的高光边缘贴着卡片，背景透色来自页面本身。 */
+main .glass-panel:is(.dashboard-card, .weather-panel, .lazy-card-placeholder) {
+  --muted: #56655e;
+  --panel-base: #f1f5f1;
+  --panel-wash: rgb(250 253 249 / 54%);
+  --panel-shine: rgb(255 255 255 / 48%);
+  --rim: rgb(255 255 255 / 83%);
+  --rim-low: rgb(70 100 88 / 13%);
+  --card-shadow: inset 0 1px var(--rim), inset 0 -1px var(--rim-low), 0 8px 22px -13px rgb(37 64 50 / 34%);
+  --card-shadow-hover: inset 0 1px var(--rim), inset 0 -1px var(--rim-low), 0 12px 28px -14px rgb(37 64 50 / 41%);
+  background-color: var(--panel-base);
+  background-image: linear-gradient(138deg, var(--panel-shine), transparent 43%);
+  border-color: var(--rim) var(--rim-low) var(--rim-low) var(--rim);
+  box-shadow: var(--card-shadow);
+}
+.dark main .glass-panel:is(.dashboard-card, .weather-panel, .lazy-card-placeholder) {
+  --muted: #b0bcb6;
+  --panel-base: #252e30;
+  --panel-wash: rgb(27 35 39 / 71%);
+  --panel-shine: rgb(197 221 217 / 9%);
+  --rim: rgb(195 224 216 / 22%);
+  --rim-low: rgb(156 189 185 / 8%);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  main .glass-panel:is(.dashboard-card, .weather-panel, .lazy-card-placeholder) {
+    background-color: var(--panel-wash);
+    -webkit-backdrop-filter: blur(14px) saturate(118%);
+    backdrop-filter: blur(14px) saturate(118%);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  main .glass-panel:is(.dashboard-card, .weather-panel, .lazy-card-placeholder) {
+    background-color: var(--panel-base);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 .topbar { display: flex; align-items: center; justify-content: space-between; padding: 26px 0 16px; }
 .brand { display: flex; align-items: center; gap: 11px; font-family: inherit; font-size: 24px; font-weight: 600; letter-spacing: -.5px; }
@@ -304,7 +174,6 @@
 .drawer-nav-label { white-space: nowrap; }
 .drawer-nav-badge { font-size: 11.5px; padding: 2px 7px; border-radius: 6px; background: var(--line); color: var(--muted); max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-footer { padding: 14px 16px; border-top: 1px solid var(--line); background: #f8faf8; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; }
-.lang-toggle-btn { font-family: inherit; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
 .dark .drawer-footer { background: #181a20; }
 .drawer-theme-row { display: flex; align-items: center; justify-content: space-between; }
 .drawer-theme-label { font-size: 13.5px; font-weight: 500; color: var(--secondary); }
@@ -1411,12 +1280,20 @@
 .dark .poetry-reading > p {
   color: #cbd5e1;
 }
-.bloom-scene { position: relative; display: flex; align-items: center; min-height: 140px; margin-bottom: 4px; }
-.bloom-copy { width: 72%; z-index: 1; }
+.bloom-scene, .bloom-detail-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(39%, 180px);
+  align-items: center;
+  gap: clamp(8px, 2vw, 16px);
+}
+.bloom-scene { min-height: 152px; margin-bottom: 6px; }
+.bloom-copy { min-width: 0; }
+.botanical-art { display: block; width: 100%; height: auto; object-fit: contain; }
+.bloom-detail-hero { grid-template-columns: minmax(0, 1fr) min(42%, 208px); }
+.bloom-thumbnail { width: 52px; height: 52px; flex: 0 0 52px; margin-right: 12px; align-self: flex-start; }
 .bloom-copy > .eyebrow { letter-spacing: .5px; font-size: 12px; }
 .bloom-copy h3 { font-family: inherit; font-size: 26px; font-weight: 600; margin: 8px 0 10px; letter-spacing: .5px; }
 .bloom-copy > p:last-child { font-size: 15px; line-height: 1.75; color: var(--secondary); }
-.bloom-scene > svg { width: 165px; height: 170px; position: absolute; right: -12px; top: -5px; color: var(--accent); opacity: .8; }
 .bloom-observation {
   display: flex;
   align-items: flex-start;
@@ -2246,8 +2123,6 @@
   .two-column-cards-grid { gap: 16px; }
   .dashboard-grid { grid-template-columns: 1fr 1fr; gap: 16px; }
   .poetry-body blockquote { font-size: 24px; letter-spacing: 1px; }
-  .bloom-copy { width: 72%; }
-  .bloom-scene > svg { width: 135px; right: -18px; opacity: .6; }
   .wellbeing-layout { grid-template-columns: .8fr 1.2fr; gap: 20px; }
   .spot-actions-group { flex-direction: column; gap: 5px; flex-shrink: 0; align-self: center; }
   .status-btn { min-height: 28px; padding: 3px 8px; font-size: 11.5px; text-align: center; white-space: nowrap; min-width: 44px; }
@@ -2374,16 +2249,13 @@
   .dashboard-grid { gap: 16px; grid-template-columns: 1fr; }
   .dashboard-card { padding: 22px 22px 0; }
   .poetry-card { min-height: 285px; }
-  .bloom-scene { min-height: 152px; }
-  .bloom-scene > svg { right: -2px; width: 158px; opacity: .75; }
-  .bloom-copy { width: 72%; }
   .wellbeing-layout { grid-template-columns: 1fr; gap: 20px; padding-bottom: 20px; }
   .wellbeing-card { margin-top: 16px; }
   .wellbeing-intro h3 { font-size: 18px; }
   .habit-list button { padding: 14px 12px; }
   .habit-list small { font-size: 12px; }
   .garden-footer { padding: 26px 0; flex-wrap: wrap; gap: 12px; }
-  .garden-app { padding-bottom: 214px; }
+  .garden-app { padding-bottom: 244px; }
   .garden-footer > p { display: none; }
 }
 @media (max-width: 420px) {
@@ -2420,9 +2292,7 @@
   .section-label { gap: 8px; }
   .poetry-body { padding: 4px 6px 14px; }
   .poetry-body blockquote { font-size: 22px; letter-spacing: 1px; }
-  .bloom-copy { width: 74%; }
   .bloom-copy h3 { font-size: 22px; }
-  .bloom-scene > svg { width: 127px; right: -12px; top: 6px; opacity: .58; }
   .bloom-location { max-width: 190px; line-height: 1.7; }
   .wellbeing-intro h3 { font-size: 16px; }
   .habit-list { gap: 8px; }

@@ -608,15 +608,21 @@ test('Vinyl record displays adaptive obsidian black disc in light mode and porce
   const ring1Border = await ring1.evaluate((el) => window.getComputedStyle(el).borderColor)
   expect(ring1Border).not.toBe('rgb(255, 255, 255)')
 })
-test('Bilingual i18n loads cleanly when English is configured without freezing or mutation loops', async ({ page }) => {
+test('A saved English preference opens the Simplified Chinese interface without language controls', async ({ page, isMobile }) => {
   await page.addInitScript(() => {
     localStorage.setItem('day_garden_lang', 'en')
   })
   await page.goto('/')
-  const app = page.locator('#app')
-  await expect(app).toBeVisible()
-  const heroCopy = page.locator('.hero-copy')
-  await expect(heroCopy).toBeVisible()
-  const text = await heroCopy.innerText()
-  expect(text.length).toBeGreaterThan(0)
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+  await expect(page.locator('.hero-description')).toHaveText('感受四时流转，照顾日常，也收藏一点诗意。')
+  if (isMobile) {
+    await page.getByRole('button', { name: '展开导航菜单', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: '导航与功能菜单', exact: true })).toBeVisible()
+  }
+  await expect(page.getByRole('button', { name: /切换为中文|切换为英文|Switch to (Chinese|English)/i })).toHaveCount(0)
+  await expect(page.getByText('界面语言', { exact: true })).toHaveCount(0)
+
+  await openSettings(page)
+  await expect(page.getByText('语言 / Language', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('option', { name: 'English', exact: true })).toHaveCount(0)
 })

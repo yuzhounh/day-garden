@@ -1,9 +1,10 @@
 import * as THREE from 'three'
-import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import type { SceneEvent, SceneState } from '../../../services/scene'
 import { sunAboveHorizon } from '../../../services/scene'
-import { createLoop, createRenderer, disposeTree, isLowPower, jitter, radialTexture, seeded, streakTexture } from './common'
-import { CLOUD_PLAN, lighting } from './environment'
+import { createLoop, createRenderer, disposeTree, isLowPower, radialTexture, seeded, streakTexture } from './common'
+import { CLOUD_PLAN } from './environment'
+import cloudLightingUrl from '../../../assets/cloud-lighting.webp'
 import moonSurfaceUrl from '../../../assets/moon-lroc-1k.jpg'
 
 export interface SkyWorld {
@@ -19,27 +20,63 @@ export interface SkyWorld {
 const CAMERA_Z = 20
 const FOV = 40
 const SUN_DEPTH = -40
+const CLOUD_WIDTH = 11
+const CLOUD_WRAP_MARGIN = 0.16
 
-/** 一朵积云：若干个圆润的球体拼成，中间高、两头低，底部压平；顶点焊接后平滑着色，看起来是蓬松的一团 */
-function cloudGeometry(seed: number): THREE.BufferGeometry {
-  const rand = seeded(seed)
-  const parts: THREE.BufferGeometry[] = []
-  const n = 7 + Math.floor(rand() * 4)
-  for (let i = 0; i < n; i++) {
-    const x = (i / (n - 1) - 0.5) * 4.6 + (rand() - 0.5) * 0.5
-    const r = (0.7 + rand() * 0.55) * (1.25 - Math.abs(x) * 0.12)
-    const g = new THREE.IcosahedronGeometry(r, 3)
-    const y = Math.max(0, 0.9 - Math.abs(x) * 0.32) * (0.7 + rand() * 0.6)
-    g.translate(x, y, (rand() - 0.5) * 1.1)
-    g.deleteAttribute('uv')
-    g.deleteAttribute('normal')
-    parts.push(g)
-  }
-  const merged = mergeGeometries(parts)!
-  parts.forEach(p => p.dispose())
-  const pos = merged.getAttribute('position') as THREE.BufferAttribute
-  for (let i = 0; i < pos.count; i++) if (pos.getY(i) < -0.2) pos.setY(i, -0.2 + (pos.getY(i) + 0.2) * 0.12)
-  return jitter(mergeVertices(merged), 0.06, seed)
+interface CloudLighting {
+  uHighlight: { value: THREE.Color }
+  uShade: { value: THREE.Color }
+  uLightSide: { value: number }
+  uFlash: { value: number }
+  uCloudMap: { value: THREE.Texture }
+  uMapLoaded: { value: number }
+  uCloudTime: { value: number }
+}
+
+/** 云图保存两个光照方向与云层厚度，由天气和太阳位置决定颜色。 */
+function makeCloudMaterial(index: number, seed: number, palette: CloudLighting) {
+  const opacity = { value: 0 }
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { ...palette, uOpacity: opacity, uSeed: { value: seed }, uCell: { value: new THREE.Vector2(index % 2, Math.floor(index / 2) % 2) } },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform vec3 uHighlight, uShade;
+      uniform float uOpacity, uSeed, uFlash, uLightSide;
+
+      uniform sampler2D uCloudMap;
+      uniform vec2 uCell;
+      uniform float uMapLoaded, uCloudTime;
+      void main() {
+        vec2 uv = vUv;
+        float mirrored = step(0.0, uSeed);
+        uv.x = mix(uv.x, 1.0 - uv.x, mirrored);
+        // 云体内部缓慢变化，边缘位移渐消，采样始终留在本格。
+        vec2 envelope = uv * (1.0 - uv);
+        uv += envelope * vec2(0.065 * sin(uv.y * 5.0 + uCloudTime + uSeed),
+                             0.09 * sin(uv.x * 6.0 - uCloudTime * 0.72 + uSeed));
+        vec4 cloud = texture2D(uCloudMap, (uv + uCell) * 0.5);
+        float side = mix(uLightSide, -uLightSide, mirrored);
+        float light = mix(cloud.r, cloud.g, 0.5 + 0.5 * side);
+        float alpha = cloud.a;
+        if (uMapLoaded < 0.5) {
+          alpha = 1.0 - smoothstep(0.46, 0.93, length((uv - 0.5) * vec2(2.1, 3.0)));
+          light = uv.y;
+        }
+        vec3 color = mix(uShade, uHighlight, smoothstep(0.06, 0.88, light));
+        color = mix(color, vec3(0.88, 0.91, 1.0), uFlash * 0.55);
+        gl_FragColor = vec4(color, alpha * uOpacity);
+        #include <colorspace_fragment>
+      }`,
+  })
+  return { material, opacity }
 }
 
 /** 月相使用观察空间光照，背光面只保留微弱地照，不叠出一整块灰色圆盘。 */
@@ -87,10 +124,6 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
   camera.position.set(0, 0, CAMERA_Z)
   camera.lookAt(0, 0, 0)
 
-  const hemi = new THREE.HemisphereLight(0xffffff, 0xd8dee6, 1.6)
-  const sunLight = new THREE.DirectionalLight(0xfff3e2, 2.2)
-  scene.add(hemi, sunLight, sunLight.target)
-
   /* —— 太阳 —— */
   const sunGroup = new THREE.Group()
   const sunCore = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), new THREE.MeshBasicMaterial({ color: 0xffe2a0, transparent: true }))
@@ -108,6 +141,7 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
   moonSurface.colorSpace = THREE.SRGBColorSpace
   const moonShader = moonMaterial(moonSurface)
   const moon = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 48), moonShader)
+  moon.name = 'moon'
   const moonGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialTexture([[0, 'rgba(225,232,255,0.5)'], [0.4, 'rgba(210,220,255,0.15)'], [1, 'rgba(200,210,255,0)']]), transparent: true, depthWrite: false }))
   moonScene.add(moonGlow, moon)
 
@@ -140,13 +174,28 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
   })
 
   /* —— 云 —— */
-  const cloudPool = Array.from({ length: 12 }, (_, i) => {
-    const mesh = new THREE.Mesh(cloudGeometry(i * 13 + 5), new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, depthWrite: true, flatShading: false }))
+  const cloudMap = new THREE.TextureLoader().load(cloudLightingUrl, () => {
+    if (disposed) return
+    cloudPalette.uMapLoaded.value = 1
+    loop.renderOnce()
+  })
+  const cloudPalette: CloudLighting = {
+    uCloudMap: { value: cloudMap },
+    uMapLoaded: { value: 0 },
+    uCloudTime: { value: 0 },
+    uHighlight: { value: new THREE.Color() },
+    uShade: { value: new THREE.Color() },
+    uLightSide: { value: 0 },
+    uFlash: { value: 0 },
+  }
+  const cloudRand = seeded(67)
+  const cloudPool = Array.from({ length: 10 }, (_, i) => {
+    const { material, opacity } = makeCloudMaterial(i, cloudRand() * 2 - 1, cloudPalette)
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(CLOUD_WIDTH, 5.7), material)
+    mesh.name = 'cloud'
     mesh.visible = false
     scene.add(mesh)
-    mesh.geometry.computeBoundingSphere()
-    const bounds = mesh.geometry.boundingSphere!
-    return { mesh, speed: 0, depth: 0, scale: 1, radius: bounds.radius + bounds.center.length() }
+    return { mesh, opacity, speed: 0, depth: 0, scale: 1 }
   })
 
   /* —— 雨 —— */
@@ -201,9 +250,6 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
   let rainSpeed = 12
   let snowCount = 0
   let windSpeed = 0
-  let hemiBase = 1.6
-  let cloudBaseColor = new THREE.Color(0xffffff)
-  let cloudFill = 0.42
   const body = { x: 0, y: 0, r: 20 }
 
   /** 某一深度上可见区域的半宽、半高 */
@@ -231,42 +277,43 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
     moon.scale.setScalar(r * 0.85)
     moonGlow.position.copy(p)
     moonGlow.scale.setScalar(r * 5)
-    sunLight.position.copy(p).add(new THREE.Vector3(0, 0, 50))
-    sunLight.target.position.set(0, 0, -10)
   }
 
   function layoutClouds(state: SceneState, aspectRatio = 1) {
     const plan = CLOUD_PLAN[state.sky]
     const rand = seeded(plan.count * 31 + (state.sky.length * 7))
-    const count = Math.min(cloudPool.length, Math.max(1, Math.round(plan.count * (width < 600 ? 0.6 : 1))))
+    const narrow = width < 600
+    const count = Math.min(cloudPool.length, Math.max(1, Math.round(plan.count * (narrow ? 0.6 : 1))))
     cloudPool.forEach((cloud, i) => {
       const wasVisible = cloud.mesh.visible
       cloud.mesh.visible = i < count
       if (i >= count) return
       cloud.depth = -2 - rand() * 18
       const half = halfAt(cloud.depth)
-      cloud.scale = (plan.scale[0] + rand() * (plan.scale[1] - plan.scale[0])) * (width < 600 ? 0.85 : 1.25)
-      cloud.mesh.scale.set(cloud.scale, cloud.scale * 0.85, cloud.scale)
+      cloud.scale = (plan.scale[0] + rand() * (plan.scale[1] - plan.scale[0])) * (narrow ? 0.85 : 1.25)
+      cloud.mesh.scale.set(cloud.scale, cloud.scale * (0.96 + 0.18 * Math.sin(i * 2.3)), 1)
       const frac = plan.band[0] + rand() * (plan.band[1] - plan.band[0])
-      const initialX = (rand() * 2 - 1) * half.w
-      if (wasVisible) cloud.mesh.position.x *= aspectRatio
-      else cloud.mesh.position.set(initialX, -half.h + frac * 2 * half.h, cloud.depth)
-      cloud.mesh.position.z = cloud.depth
-      cloud.speed = (0.18 + rand() * 0.2) * (1 - cloud.depth / 60)
-      const material = cloud.mesh.material as THREE.MeshLambertMaterial
-      material.opacity = plan.opacity
+      const slot = ((i + 0.25 + rand() * 0.5) / count) * 2 - 1
+      const initialX = slot * half.w
+      const band = narrow ? 0.46 + frac * 0.49 : 0.34 + frac * 0.59
+      const y = band * 2 * half.h - half.h
+      cloud.mesh.position.set(wasVisible ? cloud.mesh.position.x * aspectRatio : initialX, y, cloud.depth)
+      cloud.speed = (0.2 + rand() * 0.21) * (1 - cloud.depth / 60)
+      cloud.opacity.value = plan.opacity * (0.96 + cloud.depth / 150)
     })
   }
 
   function seedPrecipitation() {
-    for (const drop of rainDrops) {
+    for (let i = 0; i < rainCount; i++) {
+      const drop = rainDrops[i]!
       drop.z = -14 + Math.random() * 18
       const half = halfAt(drop.z)
       drop.x = (Math.random() * 2 - 1) * half.w
       drop.y = (Math.random() * 2 - 1) * half.h
       drop.speed = 0.8 + Math.random() * 0.4
     }
-    for (const flake of flakes) {
+    for (let i = 0; i < snowCount; i++) {
+      const flake = flakes[i]!
       flake.z = -14 + Math.random() * 18
       const half = halfAt(flake.z)
       flake.x = (Math.random() * 2 - 1) * half.w
@@ -274,6 +321,9 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
       flake.speed = 0.6 + Math.random() * 0.8
       flake.phase = Math.random() * 10
     }
+    rainGeometry.setDrawRange(0, rainCount * 2)
+    snowGeometry.setDrawRange(0, snowCount)
+    updatePrecipitation(0, 0)
   }
 
   function applyState(state: SceneState, isDark: boolean) {
@@ -281,7 +331,6 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
     current = state
     const night = state.phase === 'night'
     const sky = state.sky
-    const light = lighting(state, isDark)
 
     // 太阳：晴天明亮、多云半遮、阴雾朦胧；雨雪天藏在云后
     const sunMode = !sunAboveHorizon(state) ? 'none' : sky === 'clear' || sky === 'partly' ? 'bright' : sky === 'overcast' || sky === 'fog' || sky === 'snow' ? 'hazy' : 'none'
@@ -306,25 +355,14 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
     starSets.forEach(points => { points.visible = night && (sky === 'clear' || sky === 'partly') })
     starSets.forEach(points => { points.material.opacity = starOpacity })
 
-    // 光照：云的明暗跟着太阳/月光走
-    sunLight.color.setHex(light.sunColor)
-    sunLight.intensity = night ? 0.7 : Math.max(0.6, light.sunIntensity)
-    hemi.color.setHex(night ? 0x5a6788 : 0xffffff)
-    hemi.groundColor.setHex(night ? 0x1f2533 : 0xc9d2dc)
-    hemiBase = (night ? 0.9 : 1.7) * (isDark ? 0.75 : 1)
-    hemi.intensity = hemiBase
-
-    // 夜间保留柔和的银白云层；阴影由补光托起，避免主题与月光重复压暗。
     const plan = CLOUD_PLAN[sky]
-    cloudBaseColor = new THREE.Color(plan.shade)
-    if (night) cloudBaseColor.lerp(new THREE.Color(0xdce5f3), 0.25)
-    cloudBaseColor.multiplyScalar(isDark ? 0.7 : night ? 0.9 : 1)
-    cloudFill = night ? (isDark ? 0.6 : 0.78) : isDark ? 0.5 : 0.42
-    cloudPool.forEach(cloud => {
-      const material = cloud.mesh.material as THREE.MeshLambertMaterial
-      material.color.copy(cloudBaseColor)
-      material.emissive.copy(cloudBaseColor).multiplyScalar(cloudFill)
-    })
+    cloudPalette.uHighlight.value.setHex(plan.shade)
+      .lerp(new THREE.Color(night ? 0x9bafd6 : warm ? 0xffcfae : 0xe5effe), night ? 0.64 : 0.35)
+      .multiplyScalar(isDark ? (night ? 0.54 : 0.65) : night ? 0.8 : 1)
+    cloudPalette.uShade.value.copy(cloudPalette.uHighlight.value)
+      .lerp(new THREE.Color(night ? 0x3d506e : warm ? 0xa8a0b7 : 0x91acc4), night ? 0.65 : 0.62)
+      .multiplyScalar(isDark ? 0.72 : 1)
+    cloudPalette.uLightSide.value = night ? 0.5 : ((state.dayProgress ?? 0.5) - 0.5) * 1.7
     if (skyChanged || !cloudPool.some(c => c.mesh.visible)) layoutClouds(state)
 
     // 降水
@@ -347,12 +385,22 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
       bank.sprite.scale.set(half.w * 0.9, half.h * 0.55, 1)
       bank.speed = 0.15 + i * 0.05
     })
-    if (skyChanged) seedPrecipitation()
+    if (skyChanged) {
+      if (sky !== 'storm') clearLightning()
+      seedPrecipitation()
+    }
     if (reduced || !active) loop.renderOnce()
   }
 
+  function clearLightning() {
+    lightningT = -1
+    cloudPalette.uFlash.value = 0
+    boltMaterial.opacity = 0
+    if (bolt) { scene.remove(bolt); bolt.geometry.dispose(); bolt = null }
+  }
+
   function strikeLightning() {
-    if (bolt) { scene.remove(bolt); bolt.geometry.dispose() }
+    clearLightning()
     const half = halfAt(-8)
     const x0 = (Math.random() * 1.4 - 0.7) * half.w
     const points: THREE.Vector3[] = [new THREE.Vector3(x0, half.h * 0.55, -8)]
@@ -374,59 +422,59 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
     lightningT = 0
   }
 
+  function updatePrecipitation(time: number, dt: number) {
+    // 雨：斜着落下，落到底部后回到顶部
+    const slant = 0.12 + windSpeed * 0.18
+    for (let i = 0; i < rainCount; i++) {
+      const drop = rainDrops[i]!
+      const o = i * 6
+      const half = halfAt(drop.z)
+      drop.y -= rainSpeed * drop.speed * dt
+      drop.x += rainSpeed * drop.speed * slant * dt
+      if (drop.y < -half.h - 1) { drop.y = half.h + Math.random() * 2; drop.x = (Math.random() * 2 - 1) * half.w }
+      if (drop.x > half.w) drop.x -= half.w * 2
+      rainPositions[o] = drop.x
+      rainPositions[o + 1] = drop.y
+      rainPositions[o + 2] = drop.z
+      rainPositions[o + 3] = drop.x - rainLength * slant
+      rainPositions[o + 4] = drop.y + rainLength
+      rainPositions[o + 5] = drop.z
+    }
+    if (rainCount) rainGeometry.attributes.position!.needsUpdate = true
+    rain.visible = rainCount > 0
+    // 雪：缓缓飘落、左右摇摆
+    for (let i = 0; i < snowCount; i++) {
+      const flake = flakes[i]!
+      const o = i * 3
+      const half = halfAt(flake.z)
+      flake.y -= flake.speed * dt
+      flake.x += (Math.sin(time * 0.8 + flake.phase) * 0.3 + windSpeed * 0.4) * dt
+      if (flake.y < -half.h - 0.5) { flake.y = half.h + 0.5; flake.x = (Math.random() * 2 - 1) * half.w }
+      if (flake.x > half.w) flake.x -= half.w * 2
+      snowPositions[o] = flake.x
+      snowPositions[o + 1] = flake.y
+      snowPositions[o + 2] = flake.z
+    }
+    if (snowCount) snowGeometry.attributes.position!.needsUpdate = true
+    snow.visible = snowCount > 0
+  }
+
   function frame(time: number, dt: number) {
     if (dt > 0 && current) {
       const windFactor = [1, 1.8, 3][windSpeed]!
+      cloudPalette.uCloudTime.value += dt * (0.10 + windSpeed * 0.035)
       // 云：按各自深度平移，越近越快（视差），出界后从另一侧回来
       for (const cloud of cloudPool) {
         if (!cloud.mesh.visible) continue
         cloud.mesh.position.x += cloud.speed * windFactor * dt
-        // 球形包围体包含整朵云及其旋转；在最远深度也完全离开视锥后才循环。
-        const radius = cloud.radius * cloud.scale
-        const edge = halfAt(cloud.depth - radius).w + radius
+        const edge = halfAt(cloud.depth).w + CLOUD_WIDTH * cloud.scale / 2 + CLOUD_WRAP_MARGIN
         if (cloud.mesh.position.x > edge) cloud.mesh.position.x -= edge * 2
-        cloud.mesh.rotation.y = Math.sin(time * 0.05 + cloud.depth) * 0.08
       }
       // 太阳呼吸
       const breath = 1 + Math.sin(time * 0.4) * 0.05
       sunGlow.scale.setScalar(sunCore.scale.x * 7.5 * breath)
       starSets.forEach((points, i) => { points.material.opacity = starOpacity * (0.88 + Math.sin(time * 0.45 + i * 2) * 0.12) })
-      // 雨：斜着落下，落到底部后回到顶部
-      const slant = 0.12 + windSpeed * 0.18
-      for (let i = 0; i < RAIN_MAX; i++) {
-        const drop = rainDrops[i]!
-        const o = i * 6
-        if (i >= rainCount) { rainPositions.fill(0, o, o + 6); continue }
-        const half = halfAt(drop.z)
-        drop.y -= rainSpeed * drop.speed * dt
-        drop.x += rainSpeed * drop.speed * slant * dt
-        if (drop.y < -half.h - 1) { drop.y = half.h + Math.random() * 2; drop.x = (Math.random() * 2 - 1) * half.w }
-        if (drop.x > half.w) drop.x -= half.w * 2
-        rainPositions[o] = drop.x
-        rainPositions[o + 1] = drop.y
-        rainPositions[o + 2] = drop.z
-        rainPositions[o + 3] = drop.x - rainLength * slant
-        rainPositions[o + 4] = drop.y + rainLength
-        rainPositions[o + 5] = drop.z
-      }
-      rainGeometry.attributes.position!.needsUpdate = true
-      rain.visible = rainCount > 0
-      // 雪：缓缓飘落、左右摇摆
-      for (let i = 0; i < SNOW_MAX; i++) {
-        const flake = flakes[i]!
-        const o = i * 3
-        if (i >= snowCount) { snowPositions[o + 1] = -999; continue }
-        const half = halfAt(flake.z)
-        flake.y -= flake.speed * dt
-        flake.x += (Math.sin(time * 0.8 + flake.phase) * 0.3 + windSpeed * 0.4) * dt
-        if (flake.y < -half.h - 0.5) { flake.y = half.h + 0.5; flake.x = (Math.random() * 2 - 1) * half.w }
-        if (flake.x > half.w) flake.x -= half.w * 2
-        snowPositions[o] = flake.x
-        snowPositions[o + 1] = flake.y
-        snowPositions[o + 2] = flake.z
-      }
-      snowGeometry.attributes.position!.needsUpdate = true
-      snow.visible = snowCount > 0
+      updatePrecipitation(time, dt)
       // 风线
       windLines.forEach((line, i) => {
         const material = line.mesh.material as THREE.MeshBasicMaterial
@@ -449,12 +497,9 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
         const u = lightningT / 0.9
         const flash = u < 0.08 ? 1 : u < 0.2 ? 0.15 : u < 0.32 ? 0.8 : Math.max(0, 1 - (u - 0.32) * 1.6)
         boltMaterial.opacity = u < 0.45 ? flash : 0
-        hemi.intensity = hemiBase + flash * 3
-        cloudPool.forEach(cloud => { (cloud.mesh.material as THREE.MeshLambertMaterial).emissive.copy(cloudBaseColor).multiplyScalar(cloudFill + flash * 0.6) })
+        cloudPalette.uFlash.value = flash
         if (u >= 1) {
-          lightningT = -1
-          hemi.intensity = hemiBase
-          if (bolt) { scene.remove(bolt); bolt.geometry.dispose(); bolt = null }
+          clearLightning()
         }
       }
       // 流星
@@ -499,7 +544,13 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
     },
     setReducedMotion(next) {
       reduced = next
-      if (reduced) { loop.stop(); loop.renderOnce() }
+      if (reduced) {
+        loop.stop()
+        clearLightning()
+        meteorT = -1
+        meteor.material.opacity = 0
+        loop.renderOnce()
+      }
       else if (active) loop.start()
     },
     fire(event) {
@@ -515,6 +566,7 @@ export function createSkyWorld(canvas: HTMLCanvasElement): SkyWorld {
     dispose() {
       disposed = true
       loop.stop()
+      cloudMap.dispose()
       moonSurface.dispose()
       if (bolt) bolt.geometry.dispose()
       disposeTree(scene)

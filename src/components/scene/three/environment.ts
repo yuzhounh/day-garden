@@ -106,12 +106,14 @@ export interface CameraRig { position: [number, number, number]; target: [number
 
 /** 花园取景：宽屏铺开全景，窄屏把湖、小屋与大树收在画面里 */
 export function gardenRig(aspect: number): CameraRig {
-  const fov = 26
-  const tanHalf = Math.tan(((fov / 2) * Math.PI) / 180)
   const wide = aspect >= 2.6
-  const halfWidth = wide ? Math.min(24, 10 + aspect * 3) : 11.5
-  const centerX = wide ? 0 : 1.5
-  const distance = halfWidth / (Math.max(aspect, 0.8) * tanHalf)
+  const halfWidth = wide ? Math.min(24, 10 + aspect * 3) : 12.65
+  const centerX = wide ? 0 : 1.15
+  const halfHeight = halfWidth / Math.max(aspect, 0.8)
+  // 窄屏靠近河岸，并扩大垂直视角，避免页底进入地形网格的近端之外。
+  const normalDistance = halfHeight / Math.tan(13 * Math.PI / 180)
+  const distance = wide ? normalDistance : Math.min(23, normalDistance)
+  const fov = 2 * Math.atan(halfHeight / distance) * 180 / Math.PI
   const height = 3.2 + distance * 0.08
   return { position: [centerX, height, distance], target: [centerX, 2.6, -20], fov }
 }

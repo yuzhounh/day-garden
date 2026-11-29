@@ -1,6 +1,8 @@
 import * as THREE from 'three'
 import type { SceneEvent, SceneState } from '../../../services/scene'
 import { createKit, createLoop, createRenderer, disposeTree, isLowPower, pageBackground, seeded } from './common'
+import { GARDEN_OFFSET_Y, MAIN_TREE_SCALE } from '../geometry'
+import { makeBambooGrove } from './bamboo'
 import { gardenPalette, gardenRig, lighting } from './environment'
 import {
   PINES, TREE, TREE2,
@@ -47,8 +49,8 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
   ranges.forEach(range => scene.add(range.mesh))
   const hills = makeRange(-48, 6.5, 17, 5)
   scene.add(hills.mesh)
-  const distantTrees = makeDistantTrees(0x6f9a72, lowPower ? 36 : 70)
-  scene.add(distantTrees)
+  const distantTrees = makeDistantTrees(kit, lowPower ? 36 : 70)
+  scene.add(distantTrees.group)
 
   /* —— 湖、木屋、栅栏、树 —— */
   const lake = makeLake(kit)
@@ -58,13 +60,14 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
   scene.add(makeFence(kit))
   const tree = makeTree(kit, 41, true)
   tree.group.position.set(TREE.x, groundHeight(TREE.x, TREE.z), TREE.z)
+  tree.group.scale.setScalar(MAIN_TREE_SCALE)
   scene.add(tree.group)
   const tree2 = makeTree(kit, 59, false)
   tree2.group.position.set(TREE2.x, groundHeight(TREE2.x, TREE2.z), TREE2.z)
   tree2.group.scale.setScalar(TREE2.scale)
   scene.add(tree2.group)
-  const pines = PINES.map(p => {
-    const pine = makePine(kit, p.s)
+  const pines = PINES.map((p, i) => {
+    const pine = makePine(p.s, 321 + i)
     pine.group.position.set(p.x, groundHeight(p.x, p.z), p.z)
     scene.add(pine.group)
     return { pine, phase: p.x }
@@ -78,7 +81,13 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
     scene.add(rock)
   }
   // 白桦、圆叶树、伞形树：随机错落在远近不同的位置
-  const leafy = treeSpots(lowPower ? 8 : 14, 77).map((spot, i) => {
+  const spots = treeSpots(lowPower ? 8 : 14, 77)
+  spots.push(
+    { x: -14, z: -20, kind: 'wutong', s: 0.94 },
+    { x: 1, z: -21, kind: 'wutong', s: 0.86 },
+    { x: 25, z: -15, kind: 'wutong', s: 0.97 },
+  )
+  const leafy = spots.map((spot, i) => {
     const t = makeLeafyTree(kit, spot.kind, 100 + i * 17)
     t.group.position.set(spot.x, groundHeight(spot.x, spot.z) - 0.05, spot.z)
     t.group.rotation.y = i * 1.3
@@ -86,10 +95,12 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
     scene.add(t.group)
     return { tree: t, phase: spot.x * 0.7 + spot.z }
   })
+  const bamboo = makeBambooGrove()
+  scene.add(bamboo.root)
   const grass = makeGrass(lowPower ? 1500 : 3400)
   scene.add(grass.mesh)
   const flowers = makeFlowers(lowPower ? 90 : 200)
-  scene.add(flowers.mesh)
+  scene.add(flowers.group)
 
   /* —— 小动物 —— */
   const squirrel = new Squirrel(kit)
@@ -111,9 +122,10 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
   const leaves = new FallingLeaves(10)
   const smoke = new Smoke(cabin.chimneyTop)
   const perched = new PerchedBird(kit)
-  perched.object.position.copy(tree.perch)
+  perched.object.position.copy(tree.perch).sub(tree.crown.position)
+  perched.object.scale.setScalar(1 / MAIN_TREE_SCALE)
   perched.object.rotation.y = Math.PI * 0.72
-  tree.group.add(perched.object)
+  tree.crown.add(perched.object)
   scene.add(squirrel.object, flock.object, swallow.object, rabbit.object, hedgehog.object, fish.object, ripples.object, frog.object, dragonfly.object, fireflies.object, leaves.object, smoke.object)
   ducks.forEach(duck => scene.add(duck.object))
   butterflies.forEach(b => scene.add(b.object))
@@ -128,6 +140,8 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
   let squirrelMode: 'up' | 'down' = 'up'
 
   function applyState(state: SceneState, dark: boolean) {
+    const paletteChanged = !current || current.season !== state.season || (current.sky === 'snow') !== (state.sky === 'snow')
+    const skyChanged = current?.sky !== state.sky
     current = state
     const snowy = state.sky === 'snow'
     const wet = state.sky === 'drizzle' || state.sky === 'rain' || state.sky === 'storm'
@@ -135,25 +149,30 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
     const frozen = state.season === 'winter'
     const lit = state.phase !== 'night'
 
-    ground.recolor(palette, wet)
-    ranges.forEach((range, i) => range.recolor(i === 0 ? palette.mountainFar : palette.mountainNear, palette.snowLine + i * 0.06))
-    hills.recolor(palette.hill, 2)
-    ;(distantTrees.material as THREE.MeshLambertMaterial).color.setHex(snowy ? 0xdfe6e3 : palette.pine[0])
-    grass.recolor(palette.grass)
-    flowers.recolor(palette.flowers)
-    tree.setSeason(palette, snowy)
-    tree2.setSeason(palette, snowy)
-    leafy.forEach(({ tree: t }) => t.setSeason(palette, snowy, state.season))
-    pines.forEach(({ pine }) => { pine.setColors(palette.pine); pine.snow.visible = snowy })
-    lake.setFrozen(frozen, palette)
+    if (paletteChanged || skyChanged) ground.recolor(palette, wet)
+    if (paletteChanged) {
+      const middleMountain = new THREE.Color(palette.mountainFar).lerp(new THREE.Color(palette.mountainNear), 0.46).getHex()
+      const mountainColors = [palette.mountainFar, middleMountain, palette.mountainNear]
+      ranges.forEach((range, i) => range.recolor(mountainColors[i]!, palette.snowLine + i * 0.06))
+      hills.recolor(palette.hill, 2)
+      distantTrees.setSeason(palette, snowy, state.season)
+      grass.recolor(palette.grass)
+      flowers.recolor(palette.flowers)
+      tree.setSeason(palette, snowy)
+      tree2.setSeason(palette, snowy)
+      leafy.forEach(({ tree: t }) => t.setSeason(palette, snowy, state.season))
+      pines.forEach(({ pine }) => pine.setColors(palette.pine, snowy))
+    }
     cabin.roofSnow.visible = snowy
     const evening = state.phase === 'night' || state.phase === 'dusk'
     cabin.window.emissiveIntensity = state.phase === 'night' ? 1.4 : evening ? 0.8 : 0
     cabin.light.intensity = state.phase === 'night' ? 6 : evening ? 2.5 : 0
     smoke.enabled = frozen || snowy || state.season === 'autumn' || evening
-    smoke.setTint(state.phase === 'night' ? (dark ? 0x5c6270 : 0x9aa0aa) : 0xffffff)
+    smoke.setTint(state.phase === 'night' ? (dark ? 0x9399a6 : 0x9297a1) : dark ? 0xb3b3ad : 0x9e9b94)
+    smoke.update(0, state.wind * 0.25, reduced || !active)
 
     const light = lighting(state, dark)
+    lake.setConditions(frozen, palette, light.night ? 0x8fa8dc : light.sunColor, state.wind)
     sun.color.setHex(light.sunColor)
     sun.intensity = light.sunIntensity
     sun.position.set(light.sunDir[0] * 80, light.sunDir[1] * 80, light.sunDir[2] * 80 - 5)
@@ -194,12 +213,16 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
     const time = worldTime
     if (dt > 0) {
       grass.uniforms.uTime.value = time
-      const amp = [0.012, 0.03, 0.06][wind]!
-      tree.crown.rotation.z = Math.sin(time * 0.9) * amp + (wind === 2 ? 0.03 : 0)
-      tree.crown.rotation.x = Math.sin(time * 0.7 + 1) * amp * 0.5
-      tree2.crown.rotation.z = Math.sin(time * 1.1 + 2) * amp
-      leafy.forEach(({ tree: t, phase }) => { t.leaves.rotation.z = Math.sin(time * 0.95 + phase) * amp * 0.7; t.leaves.rotation.x = Math.sin(time * 0.8 + phase) * amp * 0.4 })
+      lake.advance(dt)
+      const amp = [0.018, 0.038, 0.065][wind]! * (0.82 + 0.18 * Math.sin(time * 0.44))
+      tree.crown.rotation.z = Math.sin(time * 0.95) * amp + (wind === 2 ? 0.025 : 0)
+      tree.crown.rotation.x = Math.sin(time * 0.62 + 1) * amp * 0.48
+      tree2.crown.rotation.z = Math.sin(time * 1.06 + 2) * amp
+      leafy.forEach(({ tree: t, phase }) => { t.leaves.rotation.z = Math.sin(time * 0.95 + phase) * amp * 0.85; t.leaves.rotation.x = Math.sin(time * 0.8 + phase) * amp * 0.45 })
       pines.forEach(({ pine, phase }) => { pine.group.rotation.z = Math.sin(time * 0.8 + phase) * amp * 0.4 })
+      bamboo.root.children.forEach((clump, i) => {
+        clump.rotation.z = amp * 0.35 * Math.sin(time * 0.84 + i * 0.70)
+      })
       squirrel.update(dt)
       flock.update(dt)
       swallow.update(dt)
@@ -227,11 +250,12 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
       if (width < 2 || height < 2) return
       renderer.setSize(width, height, false)
       const rig = gardenRig(width / height)
-      camera.aspect = width / height
       camera.fov = rig.fov
       camera.position.set(...rig.position)
       camera.lookAt(new THREE.Vector3(...rig.target))
-      camera.updateProjectionMatrix()
+      // 偏移构图而非画布，渐隐带始终留在画框顶部。这里的尺寸为 CSS 像素。
+      camera.setViewOffset(width, height, 0, -GARDEN_OFFSET_Y, width, height)
+      bamboo.fit(camera)
       loop.renderOnce()
     },
     setActive(next) {
@@ -257,7 +281,7 @@ export function createGardenWorld(canvas: HTMLCanvasElement): GardenWorld {
         case 'perch': perched.hopNow(); break
         case 'fish': if (ducks[0]!.object.visible) fish.jump(); break
         case 'leaf': {
-          const from = new THREE.Vector3(0, 3.6, 0.4).add(tree.group.position)
+          const from = tree.crown.localToWorld(new THREE.Vector3(0, 0.8, 0.4))
           leaves.drop(from, leafColor, current.season === 'winter' ? 1 : 3)
           break
         }
