@@ -27,7 +27,9 @@ let motionQuery: MediaQueryList | null = null
 
 const stateKey = computed(() => {
   const s = props.state
-  return [s.sky, s.phase, s.season, s.wind, s.warm, s.dayProgress === null ? '-' : s.dayProgress.toFixed(2), props.dark].join('|')
+  const { from, to, progress } = s.seasonBlend
+  return [s.sky, s.phase, from, to, progress, s.riverIce, s.wind, s.airflow.x, s.airflow.z, s.warm, s.cooking,
+    s.horizonMinutes.toFixed(0), s.sunTrack.toFixed(3), s.surface.wetness.toFixed(3), s.surface.snow.toFixed(3), s.surface.shelteredSnow.toFixed(3), props.dark].join('|')
 })
 
 function onMotion(event: MediaQueryListEvent) { world.value?.setReducedMotion(event.matches) }
@@ -39,7 +41,9 @@ async function load() {
   try {
     const { createGardenWorld } = await import('./three/garden')
     if (disposed || !canvas.value || document.hidden) return
-    const instance = createGardenWorld(canvas.value)
+    const instance = await createGardenWorld(canvas.value)
+    if (!instance) return
+    if (disposed) { instance.dispose(); return }
     world.value = instance
     motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
     motionQuery.addEventListener('change', onMotion)
@@ -47,6 +51,8 @@ async function load() {
     instance.resize(props.width, props.height)
     instance.setState(props.state, props.dark)
     instance.setActive(props.active && !document.hidden)
+    await instance.prepare()
+    if (disposed) return
     ready.value = true
     visibilityObserver?.disconnect()
   } catch (error) {

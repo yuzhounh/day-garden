@@ -8,14 +8,18 @@ import * as THREE from 'three'
 
 const require = createRequire(import.meta.url)
 const root = resolve(import.meta.dirname, '..')
-const state = { sky: 'partly', phase: 'night', season: 'autumn', wind: 0, moon: 0.15, altitude: 0.8, dayProgress: null, warm: false, live: true }
+const state = { sky: 'partly', phase: 'night', season: 'autumn', wind: 1, airflow: {x: 0.4, z: 0}, horizonMinutes: -90, sunTrack: 1, moon: 0.15, altitude: 0.8, dayProgress: null, warm: false, live: true }
 
 // Use real geometry, projection and scene code; replace only the GPU and animation scheduler.
-async function sky() {
+async function sky(initial = state) {
+  const textures = []
+  class TextureLoader {
+    load(url) { textures.push(url); return new THREE.Texture() }
+  }
   const compile = async (entry, external = []) => {
     const result = await build({ entryPoints: [resolve(root, entry)], bundle: true, platform: 'node', format: 'cjs', write: false, external: ['three', ...external], loader: { '.jpg': 'dataurl', '.webp': 'dataurl' }, logLevel: 'silent' })
     const module = { exports: {} }
-    vm.runInNewContext(result.outputFiles[0].text, { module, exports: module.exports, require: name => name.endsWith('/common') ? common : name === 'three' ? { ...THREE, TextureLoader: class { load() { return new THREE.Texture() } } } : require(name), console })
+    vm.runInNewContext(result.outputFiles[0].text, { module, exports: module.exports, require: name => name.endsWith('/common') ? common : name === 'three' ? { ...THREE, TextureLoader } : require(name), console })
     return module.exports
   }
   const realCommon = await compile('src/components/scene/three/common.ts')
@@ -31,11 +35,49 @@ async function sky() {
   const { createSkyWorld } = await compile('src/components/scene/three/sky.ts', ['./common'])
   const world = createSkyWorld({})
   world.setLayout(1440, 400, { x: 900, y: 90, r: 32 })
-  world.setState(state, false)
+  world.setState(initial, false)
   const clouds = scene.children.filter(child => child.name === 'cloud' && child.visible)
   assert.equal(clouds.length, 5)
-  return { world, clouds, camera, frame, moon, scene }
+  return { world, clouds, camera, frame, moon, scene, textures }
 }
+
+test('The lunar texture is deferred through daylight and a rainy night, then requested once', async () => {
+  const { world, textures, moon } = await sky({ ...state, phase: 'day', dayProgress: 0.6, sunTrack: 0.6, horizonMinutes: 90 })
+  const requests = () => textures.filter(url => url.startsWith('data:image/jpeg')).length
+  assert.equal(requests(), 0)
+  world.setState({ ...state, sky: 'rain' }, true)
+  assert.equal(requests(), 0)
+  world.setState(state, true)
+  world.setState({ ...state, moon: 0.4 }, false)
+  assert.equal(requests(), 1)
+  assert.ok(moon.visible && moon.material.uniforms.uOpacity.value > 0, 'phase stays visible while the texture is pending')
+  world.dispose()
+})
+
+test('Fog keeps drifting across clock and theme updates, rain fades into snow, reduced motion settles immediately', async () => {
+  const { world, scene, frame } = await sky()
+  world.setState({ ...state, sky: 'fog' }, false)
+  world.setActive(true)
+  const fog = scene.children.find(o => o.isSprite && o.material.opacity > 0)
+  const start = fog.position.x
+  for (let i = 1; i <= 30; i++) frame(i / 10, 0.1)
+  const drifted = fog.position.x
+  assert.notEqual(drifted, start)
+  world.setState({ ...state, sky: 'fog', horizonMinutes: -91 }, true)
+  assert.equal(fog.position.x, drifted)
+  const rain = scene.children.find(o => o.isLineSegments)
+  const snow = scene.children.find(o => o.isPoints)
+  world.setState({ ...state, sky: 'rain' }, true)
+  for (let i = 1; i <= 13; i++) frame(3 + i / 10, 0.1)
+  const fullRain = rain.geometry.drawRange.count
+  world.setState({ ...state, sky: 'snow' }, true)
+  for (let i = 1; i <= 6; i++) frame(4.3 + i / 10, 0.1)
+  assert.ok(rain.visible && rain.geometry.drawRange.count < fullRain && snow.visible)
+  const partialSnow = snow.geometry.drawRange.count
+  world.setReducedMotion(true)
+  assert.ok(!rain.visible && snow.geometry.drawRange.count > partialSnow)
+  world.dispose()
+})
 
 test('Moving the moon and updating time or theme preserve every cloud position', async () => {
   const { world, clouds, frame } = await sky()

@@ -1,4 +1,5 @@
-import type { DayPhase, SceneState, Season, SkyKind } from '../../../services/scene'
+import { smoothRange, twilightLight, type DayPhase, type SceneState, type Season, type SeasonBlend, type SkyKind } from '../../../services/scene'
+import { mixColor } from '../season-colors'
 
 /**
  * 3D 天气画卷的“环境参数”：配色、光照、相机取景与云量。
@@ -27,7 +28,7 @@ export interface GardenPalette {
 const PALETTES: Record<Season, GardenPalette> = {
   spring: {
     ground: 0xa6cd8a, groundAlt: 0x93c07b, grass: [0x9fcf83, 0x86bd70, 0xb3da98],
-    canopy: [0xefb9c9, 0xf5ccd8, 0xe6a6ba], accent: 0xfff3f6, flowers: [0xffffff, 0xf0a3bd, 0xf2d06b],
+    canopy: [0x9bb765, 0x8eae61, 0xc0d88a], accent: 0xece4b8, flowers: [0xffffff, 0xf0a3bd, 0xf2d06b],
     pine: [0x5f9468, 0x4f8058], hill: 0x9cc58a, mountainNear: 0x9fb8a6, mountainFar: 0xb4c4cc, snowLine: 0.8, lake: 0x8fc0d6, shore: 0xd8cfae,
   },
   summer: {
@@ -47,11 +48,35 @@ const PALETTES: Record<Season, GardenPalette> = {
   },
 }
 
-/** 雪天：地面与远山都覆盖白雪 */
-export function gardenPalette(season: Season, snowy: boolean): GardenPalette {
-  const base = PALETTES[season]
-  if (!snowy) return base
-  return { ...base, ground: 0xf1f4f6, groundAlt: 0xe4eaee, grass: [0xdfe6e3, 0xcfd9d2, 0xb9c7bc], hill: 0xe8edf0, snowLine: 0.3, flowers: [] }
+/** 枝头最后几片秋叶与最早一批春芽共用的暖褐底色。 */
+const DORMANT_CANOPY = [0xb59168, 0x986f4d, 0xc5a781]
+export const canopyTones = (season: Season) => PALETTES[season].canopy ?? DORMANT_CANOPY
+
+function blendedPalette({ from, to, progress }: SeasonBlend): GardenPalette {
+  const a = PALETTES[from], b = PALETTES[to]
+  if (from === to) return a
+  const mix = (start: number, end: number) => mixColor(start, end, progress)
+  // 冬季只有一种花色，重复它以配对相邻季节的三种花色。
+  const mixTones = (start: number[], end: number[]) => Array.from({ length: Math.max(start.length, end.length) },
+    (_, i) => mix(start[i % start.length]!, end[i % end.length]!))
+  return {
+    ground: mix(a.ground, b.ground), groundAlt: mix(a.groundAlt, b.groundAlt), grass: mixTones(a.grass, b.grass),
+    canopy: mixTones(canopyTones(from), canopyTones(to)),
+    accent: a.accent === null || b.accent === null ? a.accent ?? b.accent : mix(a.accent, b.accent),
+    flowers: mixTones(a.flowers, b.flowers), pine: [mix(a.pine[0], b.pine[0]), mix(a.pine[1], b.pine[1])],
+    hill: mix(a.hill, b.hill), mountainNear: mix(a.mountainNear, b.mountainNear), mountainFar: mix(a.mountainFar, b.mountainFar),
+    snowLine: a.snowLine + (b.snowLine - a.snowLine) * progress, lake: mix(a.lake, b.lake), shore: mix(a.shore, b.shore),
+  }
+}
+
+/** 积雪覆盖当日的季节色，不改变树叶的生长进度。 */
+export function gardenPalette(season: Season | SeasonBlend, snow: number | boolean): GardenPalette {
+  const base = typeof season === 'string' ? PALETTES[season] : blendedPalette(season)
+  const cover = Number(snow)
+  if (!cover) return base
+  return { ...base, ground: mixColor(base.ground, 0xf1f4f6, cover), groundAlt: mixColor(base.groundAlt, 0xe4eaee, cover),
+    grass: base.grass.map((color, i) => mixColor(color, [0xdfe6e3, 0xcfd9d2, 0xb9c7bc][i]!, cover)),
+    hill: mixColor(base.hill, 0xe8edf0, cover), snowLine: base.snowLine + (0.3 - base.snowLine) * cover, flowers: snow === true ? [] : base.flowers }
 }
 
 export interface Lighting {
@@ -59,6 +84,9 @@ export interface Lighting {
   sunDir: [number, number, number]
   sunColor: number
   sunIntensity: number
+  moonIntensity: number
+  nightWeight: number
+  windowGlow: number
   hemiSky: number
   hemiGround: number
   hemiIntensity: number
@@ -82,23 +110,21 @@ const normalize = (v: [number, number, number]): [number, number, number] => {
 }
 
 /** 光照随天气、昼夜与主题变化；太阳从左（东）升起、向右（西）落下 */
-export function lighting(state: Pick<SceneState, 'sky' | 'phase' | 'dayProgress'>, dark: boolean): Lighting {
+export function lighting(state: Pick<SceneState, 'sky' | 'phase' | 'dayProgress'> & Partial<Pick<SceneState, 'horizonMinutes' | 'sunTrack'>>, dark: boolean): Lighting {
   const theme = dark ? 0.78 : 1
-  if (state.phase === 'night') {
-    return { sunDir: normalize([0.5, 0.9, 0.55]), sunColor: 0x9fb2ff, sunIntensity: 0.55 * theme, hemiSky: 0x34415f, hemiGround: 0x141a16, hemiIntensity: 0.85 * theme, night: true }
-  }
+  const h = state.horizonMinutes ?? (state.phase === 'night' ? -60 : state.phase === 'day' ? 90 : 8)
+  const light = twilightLight(h)
   const sky = SKY_LIGHT[state.sky]
-  const p = state.dayProgress ?? 0.5
-  const low = state.phase === 'dawn' || state.phase === 'dusk'
-  const sunDir = normalize([-Math.cos(Math.PI * p), Math.max(0.18, Math.sin(Math.PI * p)) * 1.3, 0.75])
+  const p = state.sunTrack ?? state.dayProgress ?? (state.phase === 'dawn' ? 0 : 1)
+  const sunDir = normalize([-Math.cos(Math.PI * p), Math.max(0.11, Math.sin(Math.PI * p)) * 1.3, 0.75])
+  const hemi = sky.hemi * (1 - 0.15 * light.warmth)
   return {
-    sunDir,
-    sunColor: low ? 0xffc08a : 0xfff3e2,
-    sunIntensity: sky.sun * (low ? 0.8 : 1) * theme,
-    hemiSky: low ? 0xffd9c4 : sky.hemiSky,
-    hemiGround: 0xb5c4a2,
-    hemiIntensity: sky.hemi * (low ? 0.85 : 1) * theme,
-    night: false,
+    sunDir, sunColor: mixColor(0xfff3e2, 0xffbb89, light.warmth),
+    sunIntensity: sky.sun * light.sun * (1 - 0.2 * light.warmth) * theme,
+    moonIntensity: 0.55 * light.night * theme, nightWeight: light.night, windowGlow: light.windows,
+    hemiSky: mixColor(mixColor(sky.hemiSky, 0xffd9c4, light.warmth), 0x34415f, light.night),
+    hemiGround: mixColor(0xb5c4a2, 0x141a16, light.night),
+    hemiIntensity: (hemi + (0.85 - hemi) * light.night) * theme, night: state.phase === 'night',
   }
 }
 
@@ -106,13 +132,15 @@ export interface CameraRig { position: [number, number, number]; target: [number
 
 /** 花园取景：宽屏铺开全景，窄屏把湖、小屋与大树收在画面里 */
 export function gardenRig(aspect: number): CameraRig {
-  const wide = aspect >= 2.6
-  const halfWidth = wide ? Math.min(24, 10 + aspect * 3) : 12.65
-  const centerX = wide ? 0 : 1.15
-  const halfHeight = halfWidth / Math.max(aspect, 0.8)
+  const wide = smoothRange(2.02, 3.32, aspect)
+  const halfWidth = 12.65 + (Math.min(24, 10 + aspect * 3) - 12.65) * wide
+  const centerX = 1.15 * (1 - wide)
+  // 超宽屏向两侧展开，保留主树根部与栅栏前供小动物活动的草地。
+  const halfHeight = Math.max(4.95, halfWidth / Math.max(aspect, 0.8))
   // 窄屏靠近河岸，并扩大垂直视角，避免页底进入地形网格的近端之外。
   const normalDistance = halfHeight / Math.tan(13 * Math.PI / 180)
-  const distance = wide ? normalDistance : Math.min(23, normalDistance)
+  const nearDistance = Math.min(23, normalDistance)
+  const distance = nearDistance + (normalDistance - nearDistance) * wide
   const fov = 2 * Math.atan(halfHeight / distance) * 180 / Math.PI
   const height = 3.2 + distance * 0.08
   return { position: [centerX, height, distance], target: [centerX, 2.6, -20], fov }

@@ -1,5 +1,6 @@
 import type { CityOption, HourlyWeather, WeatherDay } from '../types'
 import { localDateKey } from './day'
+import { recentPrecipitation } from './gardenWeather'
 
 export const DEFAULT_CITIES: CityOption[] = [
   { name: '北京', province: '北京', lat: 39.9042, lon: 116.4074 },
@@ -155,7 +156,7 @@ function groupHours(hourly: Record<string, unknown[]> | undefined): Map<string, 
       precip: num(precip![i], 1),
       code: num(code![i]),
       windSpeed: num(wind![i], 1),
-      windDir: num(dir![i]),
+      windDir: optional(dir![i]),
       uv: num(uv![i], 1),
       pressure: num(pressure![i]),
       isDay: Number(isDay![i]) === 1,
@@ -204,6 +205,7 @@ export async function fetch7DayWeather(city: CityOption): Promise<WeatherDay[]> 
         iconName: meta.icon,
         tempMax: Math.round(daily.temperature_2m_max[idx]),
         tempMin: Math.round(daily.temperature_2m_min[idx]),
+        temperatureRangeMissing: !Number.isFinite(daily.temperature_2m_max?.[idx]) || !Number.isFinite(daily.temperature_2m_min?.[idx]),
         apparentTempMax: Math.round(daily.apparent_temperature_max[idx]),
         apparentTempMin: Math.round(daily.apparent_temperature_min[idx]),
         precipProb: Math.round(daily.precipitation_probability_max[idx] || 0),
@@ -220,7 +222,7 @@ export async function fetch7DayWeather(city: CityOption): Promise<WeatherDay[]> 
         current: isToday && typeof current?.weather_code === 'number'
           ? {
               weatherCode: current.weather_code,
-              windSpeed: Number(current.wind_speed_10m) || 0,
+              windSpeed: optional(current.wind_speed_10m, 1),
               fetchedAt: Date.now(),
               time: typeof current.time === 'string' ? current.time : undefined,
               temp: optional(current.temperature_2m),
@@ -234,9 +236,20 @@ export async function fetch7DayWeather(city: CityOption): Promise<WeatherDay[]> 
       }
     })
 
-    // 缓存数据到 localStorage
+    // 过去的实况可补上逐时资料漏记的短阵雨或阵雪，按城市坐标隔离。
+    const today = list.find(day => day.isToday)
+    if (today) {
+      let previous: WeatherDay['recentPrecipitation']
+      try {
+        const cached = JSON.parse(localStorage.getItem('daygarden_weather_cache') ?? 'null')
+        if (cached?.lat === city.lat && cached.lon === city.lon && Array.isArray(cached.list)) {
+          previous = (cached.list as WeatherDay[]).find(d => d?.recentPrecipitation)?.recentPrecipitation
+        }
+      } catch { /* 首次打开或缓存不可用时从逐时记录开始。 */ }
+      today.recentPrecipitation = today.current ? recentPrecipitation(previous, today.current, today.utcOffsetSeconds) : previous
+    }
     try {
-      localStorage.setItem('daygarden_weather_cache', JSON.stringify({ city: city.name, list, timestamp: Date.now() }))
+      localStorage.setItem('daygarden_weather_cache', JSON.stringify({ city: city.name, lat: city.lat, lon: city.lon, list, timestamp: Date.now() }))
     } catch {
       // ignore
     }
@@ -250,7 +263,8 @@ export async function fetch7DayWeather(city: CityOption): Promise<WeatherDay[]> 
       if (cached) {
         const parsed = JSON.parse(cached)
         const today = localDateKey()
-        if (parsed.city === city.name && Date.now() - parsed.timestamp < 6 * 60 * 60 * 1000 && Array.isArray(parsed.list) && parsed.list.length >= 8 && parsed.list.some((day: WeatherDay) => day.date === today)) {
+        const sameCity = parsed.city === city.name && (parsed.lat === undefined || (parsed.lat === city.lat && parsed.lon === city.lon))
+        if (sameCity && Date.now() - parsed.timestamp < 6 * 60 * 60 * 1000 && Array.isArray(parsed.list) && parsed.list.length >= 8 && parsed.list.some((day: WeatherDay) => day.date === today)) {
           return parsed.list.map((day: WeatherDay): WeatherDay => ({ ...day, isToday: day.date === today, isPast: day.date < today, dataSource: 'cached' }))
         }
       }

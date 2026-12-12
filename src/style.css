@@ -68,7 +68,7 @@
   ::selection { background: #cce3d3; color: #163020; }
 }
 /* 页底留出天气画卷的花园（草木与小动物）；GardenScene 按这里的留白决定花园高度 */
-.garden-app { position: relative; min-height: 100vh; isolation: isolate; padding-bottom: 324px; }
+.garden-app { position: relative; min-height: 100vh; isolation: isolate; padding-bottom: clamp(244px, calc(114px + 25vw), 324px); }
 .ambient-background {
   position: fixed;
   inset: 0;
@@ -2255,7 +2255,6 @@ main .glass-panel:is(.dashboard-card, .weather-panel, .lazy-card-placeholder) {
   .habit-list button { padding: 14px 12px; }
   .habit-list small { font-size: 12px; }
   .garden-footer { padding: 26px 0; flex-wrap: wrap; gap: 12px; }
-  .garden-app { padding-bottom: 244px; }
   .garden-footer > p { display: none; }
 }
 @media (max-width: 420px) {

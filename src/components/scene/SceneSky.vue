@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import type { SceneEvent, SceneState, SkyKind } from '../../services/scene'
-import { sunAboveHorizon } from '../../services/scene'
+import { smoothRange, sunAboveHorizon, twilightLight } from '../../services/scene'
 import { seeded, type SunAnchor } from './geometry'
 
 const props = defineProps<{
@@ -46,7 +46,7 @@ function rainTile(size: number, count: number, len: [number, number], seed: numb
     const l = len[0] + rand() * (len[1] - len[0])
     const x = 6 + rand() * (size - 12)
     const y = rand() * (size - l - 2)
-    lines += `<line x1='${x.toFixed(1)}' y1='${y.toFixed(1)}' x2='${(x - l * 0.2).toFixed(1)}' y2='${(y + l).toFixed(1)}'/>`
+    lines += `<line x1='${x.toFixed(1)}' y1='${y.toFixed(1)}' x2='${x.toFixed(1)}' y2='${(y + l).toFixed(1)}'/>`
   }
   return tile(size, `<g stroke='black' stroke-width='1.2' stroke-linecap='round'>${lines}</g>`)
 }
@@ -65,7 +65,8 @@ const SNOW_FAR = { mask: snowTile(180, 18, [0.9, 1.6], 31), size: 180 }
 const SNOW_NEAR = { mask: snowTile(240, 12, [1.8, 2.8], 47), size: 240 }
 
 const s = computed(() => props.state)
-const night = computed(() => s.value.phase === 'night')
+const light = computed(() => twilightLight(s.value.horizonMinutes))
+const night = computed(() => light.value.night > 0.001)
 const narrow = computed(() => props.width < 600)
 const body = computed(() => ({
   x: props.sun.x,
@@ -99,16 +100,19 @@ const moonLit = computed(() => {
 const tint = computed(() => {
   const layers: string[] = []
   const { x, y, r } = body.value
-  if (sunMode.value === 'bright' || sunMode.value === 'veiled') layers.push(`radial-gradient(circle at ${x}px ${y}px, var(--sun-halo) 0, transparent ${r * 7}px)`)
-  if (moonMode.value === 'bright') layers.push(`radial-gradient(circle at ${x}px ${y}px, var(--moon-halo-tint) 0, transparent ${r * 5}px)`)
+  const paint = (color: string, weight: number) => `color-mix(in srgb, ${color} ${(weight * 100).toFixed(1)}%, transparent)`
+  if (sunMode.value === 'bright' || sunMode.value === 'veiled') layers.push(`radial-gradient(circle at ${x}px ${y}px, ${paint('var(--sun-halo)', smoothRange(-0.5, 5, s.value.horizonMinutes))} 0, transparent ${r * 7}px)`)
+  if (moonMode.value === 'bright') layers.push(`radial-gradient(circle at ${x}px ${y}px, ${paint('var(--moon-halo-tint)', light.value.night)} 0, transparent ${r * 5}px)`)
   const weather: Partial<Record<SkyKind, string>> = {
     overcast: 'var(--tint-grey)', fog: 'var(--tint-fog)', drizzle: 'var(--tint-grey)',
     rain: 'var(--tint-rain)', storm: 'var(--tint-storm)', snow: 'var(--tint-snow)',
   }
   const w = weather[s.value.sky]
-  if (!w && s.value.phase === 'day') layers.push('linear-gradient(to bottom, var(--tint-day), transparent 90%)')
+  if (!w) layers.push(`linear-gradient(to bottom, ${paint('var(--tint-day)', 1 - light.value.warmth)}, transparent 90%)`)
   if (w) layers.push(`linear-gradient(to bottom, ${w}, transparent 92%)`)
-  if (s.value.phase !== 'day') layers.push(`linear-gradient(to bottom, var(--tint-${s.value.phase}), transparent 94%)`)
+  const horizon = s.value.sunTrack < 0.5 ? 'var(--tint-dawn)' : 'var(--tint-dusk)'
+  layers.push(`linear-gradient(to bottom, ${paint(horizon, light.value.warmth * (1 - light.value.night))}, transparent 94%)`)
+  layers.push(`linear-gradient(to bottom, ${paint('var(--tint-night)', light.value.night)}, transparent 94%)`)
   return layers.join(', ') || 'none'
 })
 
@@ -140,7 +144,7 @@ const clouds = computed(() => {
 const fogBands = computed(() => (s.value.sky === 'fog' ? [0.22, 0.48, 0.72].map((t, i) => ({ top: props.height * t, h: 46 + i * 10, dur: 38 + i * 9 })) : []))
 
 const windLines = computed(() => {
-  if (s.value.wind === 0) return []
+  if (s.value.wind === 0 || Math.abs(s.value.airflow.x) < 0.12) return []
   const rand = seeded(61 + s.value.wind)
   const n = s.value.wind === 2 ? 5 : 3
   return Array.from({ length: n }, (_, i) => {
@@ -181,7 +185,7 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
   <div
     class="scene-sky"
     :class="[`sky-${s.sky}`, `phase-${s.phase}`, { 'is-paused': !active }]"
-    :style="{ height: height + 'px' }"
+    :style="{ height: height + 'px', '--sun-warmth': `${light.warmth * 100}%` }"
   >
     <svg class="sky-defs" width="0" height="0" aria-hidden="true">
       <defs>
@@ -209,7 +213,7 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
 
     <!-- 3D 天幕启用时，这里只保留底色与闪电亮光，其余天象由 WebGL 绘制 -->
     <template v-if="!tintOnly">
-      <svg v-if="stars.length" class="sky-stars" :width="width" :height="height" :viewBox="`0 0 ${width} ${height}`">
+      <svg v-if="stars.length" class="sky-stars" :style="{ opacity: light.night }" :width="width" :height="height" :viewBox="`0 0 ${width} ${height}`">
         <circle
           v-for="(star, i) in stars"
           :key="i"
@@ -226,7 +230,7 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
         v-if="sunMode"
         class="sun"
         :class="`sun-${sunMode}`"
-        :style="{ left: body.x - body.r * 3 + 'px', top: body.y - body.r * 3 + 'px', width: body.r * 6 + 'px', height: body.r * 6 + 'px' }"
+        :style="{ left: body.x - body.r * 3 + 'px', top: body.y - body.r * 3 + 'px', width: body.r * 6 + 'px', height: body.r * 6 + 'px', opacity: smoothRange(-0.5, 5, s.horizonMinutes) }"
       >
         <svg :viewBox="`${-body.r * 3} ${-body.r * 3} ${body.r * 6} ${body.r * 6}`">
           <circle class="sun-glow" :r="body.r * 2.9" :fill="url('sunglow')" />
@@ -240,7 +244,7 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
         v-if="moonMode"
         class="moon"
         :class="`moon-${moonMode}`"
-        :style="{ left: body.x - moonR * 3 + 'px', top: body.y - moonR * 3 + 'px', width: moonR * 6 + 'px', height: moonR * 6 + 'px' }"
+        :style="{ left: body.x - moonR * 3 + 'px', top: body.y - moonR * 3 + 'px', width: moonR * 6 + 'px', height: moonR * 6 + 'px', opacity: light.night * (moonMode === 'hazy' ? 0.45 : 1) }"
       >
         <svg :viewBox="`${-moonR * 3} ${-moonR * 3} ${moonR * 6} ${moonR * 6}`">
           <circle class="moon-halo" :r="moonR * 2.7" :fill="url('moonhalo')" />
@@ -263,7 +267,9 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
           '--from': -c.w + 'px',
           '--to': width + 'px',
           '--rest': c.rest + 'px',
-          animationDuration: c.dur + 's',
+          animationName: Math.abs(s.airflow.x) < 0.04 ? 'none' : undefined,
+          animationDirection: s.airflow.x < 0 ? 'reverse' : 'normal',
+          animationDuration: c.dur / Math.max(0.2, Math.abs(s.airflow.x)) + 's',
           animationDelay: c.delay + 's',
         }"
       >
@@ -281,42 +287,46 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
         <svg viewBox="0 0 120 50" preserveAspectRatio="none"><path :d="CLOUD_PATHS[0]" :fill="url('cloud0')" /></svg>
       </div>
 
-      <div
-        v-for="(band, i) in fogBands"
-        :key="'fog' + i"
-        class="fog-band"
-        :style="{ top: band.top + 'px', height: band.h + 'px', animationDuration: band.dur + 's', animationDelay: -i * 7 + 's' }"
-      ></div>
+      <TransitionGroup name="weather" type="transition">
+        <div
+          v-for="(band, i) in fogBands"
+          :key="'fog' + i"
+          class="fog-band"
+          :style="{ top: band.top + 'px', height: band.h + 'px', animationDuration: band.dur + 's', animationDelay: -i * 7 + 's' }"
+        ></div>
+      </TransitionGroup>
 
       <div
         v-for="(line, i) in windLines"
         :key="'wind' + i"
         class="wind-line"
-        :style="{ top: line.y + 'px', width: line.w + 'px', '--to': width + 'px', animationDuration: line.dur + 's', animationDelay: line.delay + 's' }"
+        :style="{ top: line.y + 'px', width: line.w + 'px', '--to': width + 'px', animationDirection: s.airflow.x < 0 ? 'reverse' : 'normal', animationDuration: line.dur + 's', animationDelay: line.delay + 's' }"
       >
         <svg viewBox="0 0 240 24" preserveAspectRatio="none">
           <path d="M0 12C40 4 80 20 120 12S196 4 222 12c10 3 14-6 8-9-5-2-8 3-4 5" />
         </svg>
       </div>
 
-      <div v-if="precip" class="precip" :class="`precip-${precip.kind}`">
-        <div
-          v-for="(layer, i) in precip.layers"
-          :key="`${s.sky}-p${i}`"
-          class="precip-sway"
-          :style="{ animationDelay: -i * 2.3 + 's' }"
-        >
+      <Transition name="weather">
+        <div v-if="precip" :key="s.sky" class="precip" :class="`precip-${precip.kind}`" :style="{ transform: `skewX(${Math.atan(s.airflow.x * 0.5)}rad)` }">
           <div
-            class="precip-layer"
-            :style="{
-              '--mask': layer.mask,
-              '--tile': layer.size + 'px',
-              opacity: layer.opacity,
-              animationDuration: layer.dur + 's',
-            }"
-          ></div>
+            v-for="(layer, i) in precip.layers"
+            :key="i"
+            class="precip-sway"
+            :style="{ animationDelay: -i * 2.3 + 's' }"
+          >
+            <div
+              class="precip-layer"
+              :style="{
+                '--mask': layer.mask,
+                '--tile': layer.size + 'px',
+                opacity: layer.opacity,
+                animationDuration: layer.dur + 's',
+              }"
+            ></div>
+          </div>
         </div>
-      </div>
+      </Transition>
     </template>
 
     <template v-if="events.lightning">
@@ -338,10 +348,14 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
 
 <style scoped>
 .scene-sky {
-  --sun-core: #f7c768;
-  --sun-core-hi: #ffeab0;
-  --sun-glow: #ffd27a;
-  --sun-halo: rgba(255, 216, 140, .30);
+  --day-core: #f7c768;
+  --day-core-hi: #ffeab0;
+  --day-glow: #ffd27a;
+  --day-halo: rgba(255, 216, 140, .30);
+  --sun-core: color-mix(in srgb, var(--day-core), #f4a565 var(--sun-warmth));
+  --sun-core-hi: color-mix(in srgb, var(--day-core-hi), #ffd8a6 var(--sun-warmth));
+  --sun-glow: color-mix(in srgb, var(--day-glow), #ffb07c var(--sun-warmth));
+  --sun-halo: color-mix(in srgb, var(--day-halo), rgba(255, 176, 124, .30) var(--sun-warmth));
   --moon-lit: #f2d98c;
   --moon-edge: rgba(196, 160, 72, .55);
   --moon-disc: rgba(150, 160, 190, .24);
@@ -379,10 +393,10 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
 }
 .dark .scene-sky {
   --tint-day: rgba(75, 120, 147, .20);
-  --sun-core: #e9b75e;
-  --sun-core-hi: #f8dc9c;
-  --sun-glow: #e8b766;
-  --sun-halo: rgba(232, 183, 102, .14);
+  --day-core: #e9b75e;
+  --day-core-hi: #f8dc9c;
+  --day-glow: #e8b766;
+  --day-halo: rgba(232, 183, 102, .14);
   --moon-lit: #f3ead0;
   --moon-edge: rgba(255, 248, 220, .35);
   --moon-disc: rgba(120, 130, 160, .22);
@@ -410,7 +424,6 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
   --flash-color: rgba(190, 205, 255, .22);
   --bolt-color: #fff3c4;
 }
-.phase-dawn, .phase-dusk { --sun-core: #f4a565; --sun-core-hi: #ffd8a6; --sun-glow: #ffb07c; --sun-halo: rgba(255, 176, 124, .30); }
 
 .sky-defs { position: absolute; width: 0; height: 0; }
 .sky-tint, .sky-stars { position: absolute; inset: 0; }
@@ -459,7 +472,11 @@ const meteor = computed(() => ({ x: props.width * (0.35 + pseudo(props.events.me
 }
 .wind-line path { fill: none; stroke: var(--wind-color); stroke-width: 1.4; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 
-.precip { position: absolute; inset: 0; }
+.precip { position: absolute; inset: 0 -15%; }
+@media (prefers-reduced-motion: no-preference) {
+  .weather-enter-active, .weather-leave-active { transition: opacity 1.2s ease; }
+  .weather-enter-from, .weather-leave-to { opacity: 0; }
+}
 .precip-sway { position: absolute; inset: 0; }
 .precip-snow .precip-sway { animation: snow-sway 6s ease-in-out infinite alternate; }
 .precip-layer {

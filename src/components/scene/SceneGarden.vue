@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
-import type { SceneEvent, SceneState, Season } from '../../services/scene'
-import { GARDEN_OFFSET_Y, MAIN_TREE_SCALE, OAK_PERCH, OAK_SIZE, PINE_SIZE, SAPLING_SCALE, gardenLayout, leafPath, seeded } from './geometry'
+import { LILY_PAD_ICE_LIMIT, sameSeasonBlend, seasonWeight, smoothRange, twilightLight, type SceneEvent, type SceneState, type Season, type SeasonBlend } from '../../services/scene'
+import { roofSnowCover } from '../../services/gardenWeather'
+import { GARDEN_OFFSET_Y, MAIN_TREE_SCALE, OAK_PERCH, OAK_SIZE, PINE_SIZE, SAPLING_SCALE, gardenLayout, leafPath, litterCover, seeded, treeSeason, treeTiming } from './geometry'
+import { svgSeasonColors } from './season-colors'
 
 /**
  * 页底花园：花草树木与飞禽走兽都在这里。
@@ -13,6 +15,7 @@ const props = defineProps<{
   state: SceneState
   events: Partial<Record<SceneEvent, number>>
   active: boolean
+  dark: boolean
 }>()
 
 const uid = useId()
@@ -21,10 +24,23 @@ const s = computed(() => props.state)
 const lit = computed(() => s.value.phase !== 'night')
 const wet = computed(() => s.value.sky === 'drizzle' || s.value.sky === 'rain' || s.value.sky === 'storm')
 const snowy = computed(() => s.value.sky === 'snow')
+const surface = computed(() => s.value.surface)
+const light = computed(() => twilightLight(s.value.horizonMinutes))
+const roofCover = computed(() => roofSnowCover(surface.value))
+const poolScale = computed(() => Math.sqrt(Math.max(surface.value.wetness, s.value.riverIce)))
 const season = computed(() => s.value.season)
-const bare = computed(() => season.value === 'winter')
+const blend = computed<SeasonBlend>(previous => previous && sameSeasonBlend(previous, s.value.seasonBlend) ? previous : s.value.seasonBlend)
+const seasonColors = computed(() => svgSeasonColors(blend.value, props.dark))
+const winterWeight = computed(() => seasonWeight(blend.value, 'winter'))
+const bare = computed(() => winterWeight.value === 1)
+const stages = computed(() => {
+  const { from, to, progress } = blend.value
+  return from === to ? [{ season: from, opacity: 1 }] : [{ season: from, opacity: 1 - progress }, { season: to, opacity: progress }]
+})
 const sc = computed(() => g.value.scale)
 const oakScale = computed(() => sc.value * MAIN_TREE_SCALE)
+const windStyles = computed(() => ({ '--tree-lean': `${s.value.airflow.x * 3.5}deg`, '--grass-lean': `${-s.value.airflow.x * 12}deg`,
+  '--leaf-wind': `${s.value.airflow.x * 95}px`, '--snow-cover': surface.value.snow, '--wet-tone': `${surface.value.wetness * 21}%` }))
 
 const f1 = (v: number) => v.toFixed(1)
 const smooth = (t: number) => { const x = Math.min(1, Math.max(0, t)); return x * x * (3 - 2 * x) }
@@ -57,15 +73,19 @@ const farTrees = computed(() => {
     const y = hillMidY(x) + 2
     const h = (12 + rand() * 9) * sc.value
     const trunk = `M${f1(x - 0.6)} ${f1(y)}h1.2v${f1(-h * 0.45)}h-1.2Z`
-    trees.push(rand() > 0.45
-      ? `${trunk}M${f1(x)} ${f1(y - h * 0.62)}m${f1(-h * 0.33)} 0a${f1(h * 0.33)} ${f1(h * 0.36)} 0 1 0 ${f1(h * 0.66)} 0a${f1(h * 0.33)} ${f1(h * 0.36)} 0 1 0 ${f1(-h * 0.66)} 0Z`
-      : `${trunk}M${f1(x)} ${f1(y - h)}L${f1(x + h * 0.27)} ${f1(y - h * 0.22)}H${f1(x - h * 0.27)}Z`)
+    if (rand() > 0.45) {
+      const local = treeSeason(blend.value, treeTiming(trees.length % 2 ? 'birch' : 'round', 53 + trees.length * 19))
+      const r = h * 0.33 * Math.sqrt(1 - seasonWeight(local, 'winter'))
+      const fork = `M${f1(x - 0.5)} ${f1(y - h * 0.40)}l${f1(-h * 0.21)} ${f1(-h * 0.37)}l${f1(h * 0.24)} ${f1(h * 0.28)}l${f1(h * 0.17)} ${f1(-h * 0.33)}l${f1(-h * 0.14)} ${f1(h * 0.45)}Z`
+      const crown = r > 0 ? `M${f1(x - r)} ${f1(y - h * 0.62)}a${f1(r)} ${f1(r * 1.1)} 0 1 0 ${f1(r * 2)} 0a${f1(r)} ${f1(r * 1.1)} 0 1 0 ${f1(-2 * r)} 0Z` : ''
+      trees.push(trunk + fork + crown)
+    } else trees.push(`${trunk}M${f1(x)} ${f1(y - h)}L${f1(x + h * 0.27)} ${f1(y - h * 0.22)}H${f1(x - h * 0.27)}Z`)
   }
   return trees.join('')
 })
 const ground = computed(() => `${profile(ridgeY)}L${props.width} ${props.height}L0 ${props.height}Z`)
 const snowBlanket = computed(() => {
-  if (!snowy.value) return ''
+  if (surface.value.snow < 0.01) return ''
   let top = `M0 ${f1(ridgeY(0) - 3)}`
   let bottom = ''
   for (let x = 12; x < props.width + 12; x += 12) {
@@ -85,15 +105,17 @@ function blade(bx: number, base: number, h: number, lean: number): string {
 /** 草丛按 3 个摇摆层 × 3 种色调合并成 9 条路径 */
 const grass = computed(() => {
   const rand = seeded(17)
-  const scale = season.value === 'summer' ? 1.15 : season.value === 'winter' ? 0.72 : 1
+  const scale = 1 + 0.15 * seasonWeight(blend.value, 'summer') - 0.28 * winterWeight.value
   const paths: string[][] = Array.from({ length: 9 }, () => [])
   let i = 0
   for (let x = 4; x < props.width; x += 16 + rand() * 14, i++) {
     const base = ridgeY(x) + 3
+    const rootDistance = Math.min(Math.abs(x - g.value.oak.x), g.value.sapling ? Math.abs(x - g.value.sapling.x) : Infinity)
+    const clearing = 0.15 + 0.85 * smooth(rootDistance / (25 * sc.value))
     const n = 3 + Math.floor(rand() * 3)
     for (let k = 0; k < n; k++) {
       const tone = Math.floor(rand() * 3)
-      const h = (11 + rand() * 20) * scale
+      const h = (11 + rand() * 20) * scale * clearing
       const lean = (rand() - 0.5) * 9 + (k - n / 2) * 2.2
       paths[(i % 3) * 3 + tone]!.push(blade(x + (k - n / 2) * 2.6 + rand() * 1.5, base, h, lean))
     }
@@ -115,8 +137,10 @@ const flowers = computed(() => {
 const TALL_HEIGHTS: Record<Season, [number, number]> = { spring: [26, 30], summer: [46, 56], autumn: [44, 54], winter: [28, 36] }
 const tallPlants = computed(() => {
   const rand = seeded(37)
-  const heights = TALL_HEIGHTS[season.value]
-  return g.value.tall.map((x, i) => ({ x, base: ridgeY(x) + 3, h: (heights[0] + rand() * (heights[1] - heights[0])) * sc.value, lean: (i - 1) * 3 + (rand() - 0.5) * 4, tone: i % 3 }))
+  const { from, to, progress } = blend.value
+  const [a, b] = TALL_HEIGHTS[from], [c, d] = TALL_HEIGHTS[to]
+  const min = a + (c - a) * progress, max = b + (d - b) * progress
+  return g.value.tall.map((x, i) => ({ x, base: ridgeY(x) + 3, h: (min + rand() * (max - min)) * sc.value, lean: (i - 1) * 3 + (rand() - 0.5) * 4, tone: i % 3 }))
 })
 
 const fencePosts = computed(() => {
@@ -149,10 +173,46 @@ const paws = computed(() => {
 })
 
 /** 落叶乔木：右侧一棵大树，宽屏时中段再加一棵小树 */
+// 每团叶子从枝条上的着生点向外展开，落尽时让同一根枝条露出来。
+const LOBES = [
+  [58, 64, 28, 0, 58, 69], [112, 60, 30, 0, 117, 59], [86, 40, 32, 0, 74, 40],
+  [46, 86, 22, 1, 63, 82], [124, 88, 22, 1, 106, 78], [85, 80, 30, 1, 92, 91],
+  [68, 38, 22, 1, 74, 40], [106, 34, 22, 1, 97, 36], [72, 52, 15, 2, 72, 52],
+  [100, 56, 13, 2, 100, 56], [58, 76, 11, 2, 59, 74], [116, 74, 10, 2, 110, 71],
+] as const
+const canopyAt = (cover: number) => LOBES.map(([x, y, radius, tone, branchX, branchY], i) => {
+  const size = Math.sqrt(smooth((cover - ((i * 7) % 12) / 11 * 0.35) / 0.65))
+  return { x: branchX + (x - branchX) * size, y: branchY + (y - branchY) * size, r: radius * size, tone }
+})
+
 const broadleaves = computed(() => {
+  const spread = smoothRange(470, 900, props.width)
   const trees = [{ ...g.value.oak, size: OAK_SIZE * oakScale.value, main: true }]
-  if (g.value.sapling) trees.push({ ...g.value.sapling, size: OAK_SIZE * sc.value * SAPLING_SCALE, main: false })
-  return trees.map(t => ({ ...t, style: { left: t.x - t.size / 2 + 'px', top: t.base - t.size + 'px', width: t.size + 'px', height: t.size + 'px' } }))
+  const x = props.width * (0.54 + 0.07 * spread)
+  trees.push({ x, base: ridgeY(x) + 1, size: OAK_SIZE * sc.value * (0.35 + (SAPLING_SCALE - 0.35) * spread), main: false })
+  return trees.map(t => {
+    const local = treeSeason(blend.value, treeTiming('oak', t.main ? 41 : 59))
+    const cover = 1 - seasonWeight(local, 'winter')
+    return { ...t, local, cover, canopy: canopyAt(cover), style: { left: t.x - t.size / 2 + 'px', top: t.base - t.size + 'px', width: t.size + 'px', height: t.size + 'px' } }
+  })
+})
+const cherryFlowers = LOBES.slice(0, 8).flatMap(([x, y, r], index) => {
+  const rand = seeded(781 + index)
+  return Array.from({ length: 7 }, () => ({ x: x + (rand() - 0.5) * r * 1.45, y: y + (rand() - 0.5) * r * 1.35, r: 2.4 + rand() * 1.8 }))
+})
+
+const litter = computed(() => {
+  const { fence } = g.value
+  const patches = [...broadleaves.value.map(t => ({ x: t.x, spread: t.size * 0.24, local: t.local })),
+    { x: fence.x + fence.w / 2, spread: fence.w * 0.65, local: blend.value }]
+  return patches.flatMap((patch, index) => {
+    const rand = seeded(223 + index * 19)
+    const count = Math.round(32 * litterCover(patch.local) * (1 - 0.86 * surface.value.snow))
+    return Array.from({ length: count }, () => {
+      const x = patch.x + (rand() + rand() - 1) * patch.spread
+      return { x, y: ridgeY(x) + 1 + rand() ** 1.5 * 13 * sc.value, angle: rand() * 44 - 22, size: (1.5 + rand() * 2.5) * sc.value, tone: Math.floor(rand() * 3) }
+    })
+  })
 })
 const pineStyle = computed(() => ({
   left: g.value.pine.x - (PINE_SIZE.w / 2) * sc.value + 'px',
@@ -165,17 +225,17 @@ const showBird = computed(() => lit.value && !wet.value && s.value.wind < 2)
 const showOwl = computed(() => !lit.value && !wet.value && s.value.wind < 2)
 
 const butterflies = computed(() => {
-  if (!lit.value || s.value.sky !== 'clear' || bare.value) return []
+  if (!lit.value || s.value.sky !== 'clear' || bare.value || s.value.riverIce > 0) return []
   return (g.value.narrow ? [0.46] : [0.42, 0.5]).map((t, i) => ({ x: t * props.width, y: g.value.ridge - 46, delay: -i * 5.5, tone: i }))
 })
-const dragonfly = computed(() => lit.value && (s.value.sky === 'partly' || s.value.sky === 'overcast') && !bare.value && s.value.wind < 2)
+const dragonfly = computed(() => lit.value && (s.value.sky === 'partly' || s.value.sky === 'overcast') && !bare.value && s.value.riverIce === 0 && s.value.wind < 2)
 const fireflies = computed(() => {
   if (s.value.phase !== 'night' || !s.value.warm) return []
   const rand = seeded(67)
   return Array.from({ length: g.value.narrow ? 6 : 12 }, () => ({ x: rand() * props.width, y: g.value.ridge - 90 + rand() * 80, drift: 9 + rand() * 5, blink: 3 + rand() * 2.5, delay: -rand() * 10 }))
 })
 const drifters = computed(() => {
-  if (s.value.wind === 0 || wet.value || snowy.value) return []
+  if (Math.abs(s.value.airflow.x) < 0.12 || wet.value || snowy.value) return []
   const rand = seeded(71)
   return Array.from({ length: s.value.wind === 2 ? 6 : 4 }, (_, i) => ({ y: 16 + rand() * (g.value.ridge - 40), dur: 11 + rand() * 5, delay: -i * 3.6, kind: i % 2 === 0 ? 'seed' : 'leaf' }))
 })
@@ -194,13 +254,22 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
   <div
     class="scene-garden"
     :class="[`season-${season}`, `wind-${s.wind}`, `phase-${s.phase}`, { 'is-paused': !active, snowy, wet }]"
-    :style="{ height: height + 'px', transform: `translateY(${GARDEN_OFFSET_Y}px)` }"
+    :style="[seasonColors, windStyles, { height: height + 'px', transform: `translateY(${GARDEN_OFFSET_Y}px)` }]"
   >
     <!-- 远景：山丘与树影 -->
     <svg class="garden-svg" :width="width" :height="height" :viewBox="`0 0 ${width} ${height}`">
       <path class="hill-back" :d="hillBack" />
       <path class="far-trees" :d="farTrees" />
       <path class="hill-mid" :d="hillMid" />
+      <g class="cottage" :transform="`translate(${width * 0.43} ${ridgeY(width * 0.43) - 3}) scale(${sc * 0.87})`">
+        <path v-if="s.cooking" class="cottage-smoke" :d="`M13 -43q0-5 0-8Q${13 + s.airflow.x * 4} -57 ${13 + s.airflow.x * 13} -63t${s.airflow.x * 10} -10`" />
+        <path fill="#ae8462" d="M-25-25h48V0h-48z" /><path fill="#89654f" d="M23-25l10-7v25L23 0z" />
+        <path fill="#955b4a" d="m-31-23 16-16h38l15 12-11 6z" />
+        <path v-if="roofCover > 0.01" fill="var(--snow)" :opacity="roofCover" d="m-29-24 15-14h36l12 10-10-2-7 2-6-2-13 4-8-1z" />
+        <path fill="#796b5c" d="M10-34v-11h6v12z" /><path fill="#684d3a" d="M-18-17h9V0h-9z" />
+        <path fill="#798784" d="M3-20h14v10H3z" /><path class="cottage-window" fill="#ffd487" :opacity="light.windows" d="M3-20h14v10H3z" />
+        <path stroke="#775b42" stroke-width="1.3" d="M10-20v10M3-15h14" />
+      </g>
     </svg>
 
     <svg class="garden-svg" :width="width" :height="height" :viewBox="`0 0 ${width} ${height}`">
@@ -225,46 +294,51 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
     <div class="tree pine" :style="pineStyle">
       <svg :viewBox="`0 0 ${PINE_SIZE.w} ${PINE_SIZE.h}`">
         <rect class="pine-trunk" x="36.5" y="100" width="7" height="30" />
+        <path d="M38 129q1-4 .6-8m.6-3 .5-5m1.7 14q-.7-4 .1-7m-.2-5 .4-7" fill="none" stroke="#473d32" stroke-width=".65" opacity=".45" />
         <path class="pine-body" d="M40 4 59 40H49L67 70H54L76 104H4L26 70H13L31 40H21Z" />
         <path class="pine-shade" d="M40 4 59 40H49L67 70H54L76 104H40Z" />
-        <path v-if="snowy" class="snow" d="M40 4 48.5 20Q44 18 40 22 36 18 31.5 20ZM22 40Q31 45 40 41 49 45 58 40L53 33Q40 38 27 33ZM14 70Q27 76 40 71 53 76 66 70L60 61Q40 67 20 61Z" />
+        <path v-if="surface.snow > 0.02" class="snow" d="M40 4 48.5 20Q44 18 40 22 36 18 31.5 20ZM22 40Q31 45 40 41 49 45 58 40L53 33Q40 38 27 33ZM14 70Q27 76 40 71 53 76 66 70L60 61Q40 67 20 61Z" />
       </svg>
     </div>
 
-    <!-- 落叶乔木：春樱、夏荫、秋柿、冬枝 -->
-    <div v-for="tree in broadleaves" :key="tree.main ? 'oak' : 'sapling'" class="tree oak" :class="{ sapling: !tree.main }" :style="tree.style">
+    <!-- 近处的柿树与屋旁的樱树各自开花、换叶。 -->
+    <div v-for="tree in broadleaves" :key="tree.main ? 'persimmon' : 'cherry'" class="tree oak" :class="{ sapling: !tree.main, 'persimmon-tree': tree.main, 'cherry-tree': !tree.main }" :style="tree.style">
       <svg :viewBox="`0 0 ${OAK_SIZE} ${OAK_SIZE}`">
-        <path class="bark" d="M76 170C79 158 80 140 80 122 80 108 76 98 66 88L70 84C78 91 82 98 84 106 87 96 93 88 104 80L107 84C97 93 92 104 91 120 90 140 92 158 96 170Z" />
-        <g fill="none" stroke-linecap="round" stroke-width=".85">
-          <path d="M79 167Q82 151 81.7 141M82.1 136Q83.8 118 80 108M88 160Q85 142 87 132M90 121Q88 108 97 94" stroke="#362d24" opacity=".34" />
-          <path d="M83.7 166Q85.5 151 84.2 145M87.8 133Q89.5 119 88 115" stroke="#ead1a9" opacity=".27" />
+        <path class="bark" d="M61 170Q67 166 71 165C78 163 80 145 80 122 80 108 76 98 66 88L70 84C78 91 82 98 84 106 87 96 93 88 104 80L107 84C97 93 92 104 91 120 90 142 91 154 95 161Q98 166 110 168L104 170Q95 169 91 167L86 171 83 168Q72 170 61 170Z" />
+        <path v-if="tree.main" d="M80.2 165l1.5-6-.5-5 1.2-4m1.6-2 .9-5-.8-4 1.2-3m2.6 30-1.2-6 1-5-.6-4m-.2-19 1.1-5-.4-4 1.4-3m-6.8 36 2-.8m.8-13 1.2.6" fill="none" stroke="#554535" stroke-width=".9" stroke-linecap="round" opacity=".47" />
+        <g fill="none" stroke-linecap="round" stroke-width=".55">
+          <path d="M79 167q1.8-5 1.5-8m.7-4 .7-5m-.3-3 .5-8m1.3-5q.6-6-.8-10m-.9-5-1.3-6m9.5 50q-1.8-4-1.5-8m-.4-4-.6-5m.1-8q.2-4 1.2-8m1.1-8 2.6-6m1.8-8 3-5" stroke="#362d24" opacity=".38" />
+          <path d="M83.2 166q1-3 .9-6m1.1-6 .2-4m.1-9 .6-6m3.2-10 1.7-5" stroke="#c6ae8d" opacity=".25" />
         </g>
-        <path v-if="tree.main" class="branch" d="M81 116C70 111 56 108 36 109" />
-        <template v-if="bare">
-          <path class="branch" d="M66 88C58 74 52 62 48 48M66 88C68 70 72 56 74 40M104 80C110 66 118 54 128 44M104 80C102 64 100 50 96 36" />
-          <path class="twig" d="M48 48C44 42 42 36 38 30M48 48C54 42 56 36 58 30M128 44C134 38 138 34 144 30M128 44C126 36 126 30 128 24M74 40C72 32 74 24 78 18M96 36C100 30 104 26 110 22M36 109C32 104 30 100 26 98" />
-          <template v-if="snowy">
+        <g v-if="tree.main">
+          <path class="branch" d="M81 116C68 110 56 110 46 107Q38 105 34 103" />
+          <path class="twig" d="M40 106Q37 101 34 98M34 103Q29 102 26 100" />
+        </g>
+        <g v-if="tree.cover < 1" :opacity="Math.min(1, (1 - tree.cover) * 3)">
+          <path class="branch" d="M66 88Q61 74 56 68T48 48M64 83Q68 74 69 62T74 40M104 80Q109 66 118 58T128 44M106 76Q101 64 101 55T96 36" />
+          <path class="twig" d="M52 59q-9-6-11-13t-5-9m13 13q3-6 3-11t4-9m1 39q1-5-4-12m18-7q-6-4-8-13m11 5q-2-8 1-14t1-7m-5 40q5-4 7-12m32 20q8-2 12-8m-1-7q8-1 13-7t8-6m-16 9q-1-7 2-13m-28 20q5-5 6-11m-10-8q-3-8-1-16m2 22q5-3 8-11" />
+          <template v-if="surface.snow > 0.02">
             <ellipse v-for="(p, i) in [[48, 47], [74, 39], [96, 35], [128, 43], [38, 29], [144, 29], [110, 21], [58, 29], [78, 17]]" :key="i" class="snow" :cx="p[0]" :cy="p[1]" rx="3.6" ry="1.5" />
           </template>
           <circle v-for="(p, i) in [[40, 31], [60, 31], [126, 25], [112, 23]]" :key="'berry' + i" class="winter-bud" :cx="p[0]" :cy="p[1]" r="1.6" />
-        </template>
-        <template v-else>
+        </g>
+        <template v-if="tree.cover > 0">
           <g class="canopy">
-            <circle class="c0" cx="58" cy="64" r="28" /><circle class="c0" cx="112" cy="60" r="30" /><circle class="c0" cx="86" cy="40" r="32" />
-            <circle class="c1" cx="46" cy="86" r="22" /><circle class="c1" cx="124" cy="88" r="22" /><circle class="c1" cx="85" cy="80" r="30" />
-            <circle class="c1" cx="68" cy="38" r="22" /><circle class="c1" cx="106" cy="34" r="22" />
-            <circle class="c2" cx="72" cy="52" r="15" /><circle class="c2" cx="100" cy="56" r="13" /><circle class="c2" cx="58" cy="76" r="11" /><circle class="c2" cx="116" cy="74" r="10" />
+            <circle v-for="(lobe, i) in tree.canopy" :key="i" :class="`c${lobe.tone}`" :cx="lobe.x" :cy="lobe.y" :r="lobe.r" />
           </g>
-          <template v-if="season === 'spring'">
-            <circle v-for="(p, i) in [[60, 50], [78, 30], [98, 44], [116, 66], [70, 72], [92, 70], [50, 80], [128, 82], [104, 22], [84, 58], [62, 34], [118, 46]]" :key="i" class="blossom" :cx="p[0]" :cy="p[1]" r="2.3" />
-          </template>
-          <template v-else-if="season === 'autumn'">
+          <g v-if="seasonWeight(tree.local, 'spring') > 0" :opacity="seasonWeight(tree.local, 'spring')">
+            <template v-if="tree.main"><circle v-for="(p, i) in [[60, 50], [98, 44], [70, 72], [118, 46]]" :key="i" class="persimmon-flower" :cx="p[0]" :cy="p[1]" r="1.6" /></template>
+            <g v-else v-for="(flower, i) in cherryFlowers" :key="i" class="cherry-flower" :transform="`translate(${flower.x} ${flower.y}) scale(${flower.r})`">
+              <path d="M0-.3Q-.8-1.4-.9-.5Q-1.6-.2-.7.2Q-.7 1.3 0 .6Q.9 1.3.7.2Q1.5-.3.7-.5Q.5-1.4 0-.3Z" /><circle r=".15" fill="#f3d69a" />
+            </g>
+          </g>
+          <g v-if="tree.main && seasonWeight(tree.local, 'autumn') > 0" :opacity="seasonWeight(tree.local, 'autumn')">
             <g v-for="(p, i) in [[58, 80], [96, 70], [120, 84], [76, 58], [108, 46], [68, 98], [42, 70]]" :key="i" :transform="`translate(${p[0]} ${p[1]})`">
               <circle class="persimmon" r="3.8" /><path class="calyx" d="M-2-3.4 0-2.2 2-3.4 1-4.6-1-4.6Z" />
             </g>
-          </template>
-          <template v-if="snowy">
-            <ellipse v-for="(p, i) in [[86, 11, 18], [110, 33, 13], [64, 37, 13], [124, 69, 9], [44, 67, 9]]" :key="i" class="snow" :cx="p[0]" :cy="p[1]" :rx="p[2]" ry="4" />
+          </g>
+          <template v-if="surface.snow > 0.02">
+            <ellipse v-for="(lobe, i) in tree.canopy.slice(0, 5)" :key="i" class="snow" :cx="lobe.x" :cy="lobe.y - lobe.r * 0.88" :rx="lobe.r * 0.5" :ry="lobe.r * 0.14" />
           </template>
         </template>
       </svg>
@@ -308,13 +382,15 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
       <g v-for="(shrub, i) in shrubs" :key="'shrub' + i" :transform="`translate(${f1(shrub.x)} ${f1(shrub.base)}) scale(${sc})`">
         <circle class="shrub" cx="-9" cy="-8" r="9" /><circle class="shrub" cx="3" cy="-12" r="11" /><circle class="shrub" cx="13" cy="-7" r="8" />
         <circle class="shrub-hl" cx="1" cy="-16" r="5" />
-        <template v-if="season === 'spring' || season === 'summer'">
-          <circle v-for="(p, k) in [[-10, -12], [-2, -18], [6, -10], [12, -12], [-4, -6]]" :key="k" :class="season === 'spring' ? 'shrub-blossom' : 'shrub-flower'" :cx="p[0]" :cy="p[1]" r="1.7" />
-        </template>
-        <template v-else-if="season === 'winter'">
-          <circle v-for="(p, k) in [[-8, -11], [0, -17], [7, -9], [12, -11], [-3, -6]]" :key="k" class="shrub-berry" :cx="p[0]" :cy="p[1]" r="1.7" />
-        </template>
-        <ellipse v-if="snowy" class="snow" cx="2" cy="-21" rx="9" ry="3" />
+        <g v-for="stage in stages" :key="stage.season" :opacity="stage.opacity">
+          <template v-if="stage.season === 'spring' || stage.season === 'summer'">
+            <circle v-for="(p, k) in [[-10, -12], [-2, -18], [6, -10], [12, -12], [-4, -6]]" :key="k" :class="stage.season === 'spring' ? 'shrub-blossom' : 'shrub-flower'" :cx="p[0]" :cy="p[1]" r="1.7" />
+          </template>
+          <template v-else-if="stage.season === 'winter'">
+            <circle v-for="(p, k) in [[-8, -11], [0, -17], [7, -9], [12, -11], [-3, -6]]" :key="k" class="shrub-berry" :cx="p[0]" :cy="p[1]" r="1.7" />
+          </template>
+        </g>
+        <ellipse v-if="surface.snow > 0.02" class="snow" cx="2" cy="-21" rx="9" ry="3" />
       </g>
       <path class="fence-post" :d="fencePosts" />
       <path class="fence-rail" :d="fenceRails" />
@@ -329,54 +405,58 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
     >
       <svg :width="width" :height="GRASS_SPAN" :viewBox="`0 ${grassTop} ${width} ${GRASS_SPAN}`">
         <!-- 栅栏边的高秆植物随中间一层摇摆 -->
-        <g v-if="layer === 1">
-          <g v-for="(plant, i) in tallPlants" :key="'tall' + i">
-            <path class="flower-stem" :class="{ dry: season === 'winter', reed: season === 'autumn' }" :d="`M${f1(plant.x)} ${f1(plant.base)}Q${f1(plant.x + plant.lean * 0.2)} ${f1(plant.base - plant.h * 0.6)} ${f1(plant.x + plant.lean)} ${f1(plant.base - plant.h)}`" />
-            <path v-if="season === 'summer' || season === 'spring'" class="stem-leaf" :d="`M${f1(plant.x + plant.lean * 0.1)} ${f1(plant.base - plant.h * 0.35)}q6 -5 10 -2q-5 4 -10 2Z`" />
-            <g :transform="`translate(${f1(plant.x + plant.lean)} ${f1(plant.base - plant.h)}) scale(${sc})`">
-              <template v-if="season === 'summer'">
-                <ellipse v-for="deg in [0, 30, 60, 90, 120, 150]" :key="deg" class="petal-sun" rx="7.5" ry="2" :transform="`rotate(${deg})`" />
-                <circle class="heart-brown" r="3.6" />
-              </template>
-              <path v-else-if="season === 'spring'" :class="`tulip tone-${plant.tone}`" d="M-4 0C-5-4-4-8-4-9L-2-6 0-10 2-6 4-9C4-8 5-4 4 0Q0 2-4 0Z" />
-              <path v-else-if="season === 'autumn'" class="reed-plume" d="M0 0C4-4 6-11 3-18 1-13-2-7 0 0Z" />
-              <template v-else>
-                <ellipse class="dry-head" rx="1.6" ry="3.6" cy="-2" />
-                <ellipse v-if="snowy" class="snow" cy="-5.6" rx="2.4" ry="1.2" />
-              </template>
+        <template v-if="layer === 1">
+          <g v-for="stage in stages" :key="stage.season" :opacity="stage.opacity">
+            <g v-for="(plant, i) in tallPlants" :key="'tall' + i">
+              <path class="flower-stem" :class="{ dry: stage.season === 'winter', reed: stage.season === 'autumn' }" :d="`M${f1(plant.x)} ${f1(plant.base)}Q${f1(plant.x + plant.lean * 0.2)} ${f1(plant.base - plant.h * 0.6)} ${f1(plant.x + plant.lean)} ${f1(plant.base - plant.h)}`" />
+              <path v-if="stage.season === 'summer' || stage.season === 'spring'" class="stem-leaf" :d="`M${f1(plant.x + plant.lean * 0.1)} ${f1(plant.base - plant.h * 0.35)}q6 -5 10 -2q-5 4 -10 2Z`" />
+              <g :transform="`translate(${f1(plant.x + plant.lean)} ${f1(plant.base - plant.h)}) scale(${sc})`">
+                <template v-if="stage.season === 'summer'">
+                  <ellipse v-for="deg in [0, 30, 60, 90, 120, 150]" :key="deg" class="petal-sun" rx="7.5" ry="2" :transform="`rotate(${deg})`" />
+                  <circle class="heart-brown" r="3.6" />
+                </template>
+                <path v-else-if="stage.season === 'spring'" :class="`tulip tone-${plant.tone}`" d="M-4 0C-5-4-4-8-4-9L-2-6 0-10 2-6 4-9C4-8 5-4 4 0Q0 2-4 0Z" />
+                <path v-else-if="stage.season === 'autumn'" class="reed-plume" d="M0 0C4-4 6-11 3-18 1-13-2-7 0 0Z" />
+                <template v-else>
+                  <ellipse class="dry-head" rx="1.6" ry="3.6" cy="-2" />
+                  <ellipse v-if="surface.snow > 0.02" class="snow" cy="-5.6" rx="2.4" ry="1.2" />
+                </template>
+              </g>
             </g>
           </g>
-        </g>
+        </template>
         <path v-for="tone in [0, 1, 2]" :key="tone" :class="`grass tone-${tone}`" :d="grass[layer]![tone]" />
-        <g v-for="(f, i) in flowers.filter(item => item.layer === layer)" :key="'f' + i">
-          <template v-if="season !== 'winter' || f.kind === 1">
-            <path
-              class="flower-stem"
-              :class="{ reed: season === 'autumn' && f.kind === 1, dry: season === 'winter' }"
-              :d="`M${f1(f.x)} ${f1(f.base)}Q${f1(f.x + f.lean * 0.2)} ${f1(f.base - f.h * 0.6)} ${f1(f.x + f.lean)} ${f1(f.base - f.h)}`"
-            />
-            <g :transform="`translate(${f1(f.x + f.lean)} ${f1(f.base - f.h)})`">
-              <template v-if="season === 'spring'">
-                <template v-if="f.kind === 0">
-                  <ellipse v-for="deg in [0, 45, 90, 135]" :key="deg" class="petal-white" rx="4.4" ry="1.4" :transform="`rotate(${deg})`" />
-                  <circle class="heart-yellow" r="1.6" />
+        <g v-for="stage in stages" :key="stage.season" :opacity="stage.opacity">
+          <g v-for="(f, i) in flowers.filter(item => item.layer === layer)" :key="'f' + i">
+            <template v-if="stage.season !== 'winter' || f.kind === 1">
+              <path
+                class="flower-stem"
+                :class="{ reed: stage.season === 'autumn' && f.kind === 1, dry: stage.season === 'winter' }"
+                :d="`M${f1(f.x)} ${f1(f.base)}Q${f1(f.x + f.lean * 0.2)} ${f1(f.base - f.h * 0.6)} ${f1(f.x + f.lean)} ${f1(f.base - f.h)}`"
+              />
+              <g :transform="`translate(${f1(f.x + f.lean)} ${f1(f.base - f.h)})`">
+                <template v-if="stage.season === 'spring'">
+                  <template v-if="f.kind === 0">
+                    <ellipse v-for="deg in [0, 45, 90, 135]" :key="deg" class="petal-white" rx="4.4" ry="1.4" :transform="`rotate(${deg})`" />
+                    <circle class="heart-yellow" r="1.6" />
+                  </template>
+                  <circle v-else class="clover" r="3" />
                 </template>
-                <circle v-else class="clover" r="3" />
-              </template>
-              <template v-else-if="season === 'summer'">
-                <ellipse v-for="deg in [0, 45, 90, 135]" :key="deg" class="petal-white" rx="4" ry="1.3" :transform="`rotate(${deg})`" />
-                <circle class="heart-yellow" r="1.4" />
-              </template>
-              <template v-else-if="season === 'autumn'">
-                <template v-if="f.kind === 0">
-                  <ellipse v-for="deg in [0, 22, 45, 67, 90, 112, 135, 157]" :key="deg" class="petal-mum" rx="4.6" ry="1" :transform="`rotate(${deg})`" />
-                  <circle class="heart-mum" r="1.6" />
+                <template v-else-if="stage.season === 'summer'">
+                  <ellipse v-for="deg in [0, 45, 90, 135]" :key="deg" class="petal-white" rx="4" ry="1.3" :transform="`rotate(${deg})`" />
+                  <circle class="heart-yellow" r="1.4" />
                 </template>
-                <path v-else class="reed-plume" d="M0 0C3-3 5-9 3-15C1-11-1-6 0 0Z" />
-              </template>
-              <ellipse v-else class="dry-head" rx="1.4" ry="3.2" cy="-2" />
-            </g>
-          </template>
+                <template v-else-if="stage.season === 'autumn'">
+                  <template v-if="f.kind === 0">
+                    <ellipse v-for="deg in [0, 22, 45, 67, 90, 112, 135, 157]" :key="deg" class="petal-mum" rx="4.6" ry="1" :transform="`rotate(${deg})`" />
+                    <circle class="heart-mum" r="1.6" />
+                  </template>
+                  <path v-else class="reed-plume" d="M0 0C3-3 5-9 3-15C1-11-1-6 0 0Z" />
+                </template>
+                <ellipse v-else class="dry-head" rx="1.4" ry="3.2" cy="-2" />
+              </g>
+            </template>
+          </g>
         </g>
       </svg>
     </div>
@@ -385,24 +465,33 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
     <svg class="garden-svg" :width="width" :height="height" :viewBox="`0 0 ${width} ${height}`">
       <defs>
         <linearGradient :id="`${uid}-soil`" x1="0" y1="0" x2="0" y2="1">
-          <stop offset=".55" style="stop-color: var(--ground-top)" />
-          <stop offset="1" style="stop-color: var(--ground-bottom)" />
+          <stop offset=".55" style="stop-color: color-mix(in srgb, var(--ground-top), #48534d var(--wet-tone))" />
+          <stop offset="1" style="stop-color: color-mix(in srgb, var(--ground-bottom), #354339 var(--wet-tone))" />
         </linearGradient>
+        <radialGradient :id="`${uid}-bank-ice`">
+          <stop :offset="Math.max(0, 1 - s.riverIce - 0.06)" :stop-opacity="s.riverIce === 1 ? 0.94 : 0" style="stop-color: var(--ice)" />
+          <stop :offset="Math.min(1, 1 - s.riverIce + 0.03)" stop-opacity=".94" style="stop-color: var(--ice)" />
+        </radialGradient>
       </defs>
       <path class="ground-near" :d="ground" :fill="`url(#${uid}-soil)`" />
       <ellipse v-for="(p, i) in pebbles" :key="'p' + i" class="pebble" :cx="f1(p.x)" :cy="f1(p.y)" :rx="f1(p.rx)" :ry="f1(p.rx * 0.55)" />
-      <path v-if="snowy" class="snow-blanket" :d="snowBlanket" />
+      <path v-if="snowBlanket" class="snow-blanket" :d="snowBlanket" />
+      <ellipse v-for="tree in broadleaves" :key="tree.x" class="sheltered-snow" :cx="tree.x - tree.size * 0.04" :cy="ridgeY(tree.x) + 2" :rx="tree.size * 0.16 * surface.shelteredSnow" :ry="4.6 * surface.shelteredSnow" :opacity="surface.shelteredSnow" />
+      <path v-for="(leaf, i) in litter" :key="'litter' + i" class="ground-leaf" :class="`tone-${leaf.tone}`" :d="leafPath(leaf.size * 1.7)" :transform="`translate(${f1(leaf.x)} ${f1(leaf.y)}) rotate(${f1(leaf.angle)}) scale(1 .55)`" />
       <g v-for="(paw, i) in paws" :key="'paw' + i" class="paw" :transform="`translate(${f1(paw.x)} ${f1(paw.y)})`">
         <ellipse rx="2" ry="1.6" /><circle cx="-2.2" cy="-2.2" r=".7" /><circle cx="-.8" cy="-3.1" r=".7" /><circle cx=".8" cy="-3.1" r=".7" /><circle cx="2.2" cy="-2.2" r=".7" />
       </g>
-      <template v-if="wet">
-        <ellipse class="puddle" :cx="g.puddle.x" :cy="g.puddle.y" :rx="g.puddle.rx" ry="4.2" />
-        <ellipse v-for="k in 3" :key="'ripple' + k" class="ripple" :cx="g.puddle.x + (k - 2) * g.puddle.rx * 0.38" :cy="g.puddle.y" rx="9" ry="1.6" :style="{ animationDelay: k * 0.8 + 's' }" />
+      <template v-if="poolScale > 0.06">
+        <ellipse class="puddle" :cx="g.puddle.x" :cy="g.puddle.y" :rx="g.puddle.rx * poolScale" :ry="4.2 * poolScale" :opacity="Math.min(1, poolScale * 1.4)" />
+        <g v-if="wet && s.riverIce < 1" :transform="`translate(${g.puddle.x} ${g.puddle.y}) scale(${1 - s.riverIce})`">
+          <ellipse v-for="k in 3" :key="k" class="ripple" :cx="(k - 2) * g.puddle.rx * 0.38" cy="0" rx="9" ry="1.6" :style="{ animationDelay: k * 0.8 + 's' }" />
+        </g>
+        <ellipse v-if="s.riverIce > 0" class="bank-ice" :fill="`url(#${uid}-bank-ice)`" :cx="g.puddle.x" :cy="g.puddle.y" :rx="g.puddle.rx * poolScale" :ry="4.2 * poolScale" />
       </template>
     </svg>
 
     <!-- 雨天：水洼边的青蛙、栅栏上慢慢爬的蜗牛 -->
-    <div v-if="wet" class="frog" :style="{ left: g.frogX + 'px', top: ridgeY(g.frogX) + 3 + 'px' }">
+    <div v-if="wet && !bare && s.riverIce < LILY_PAD_ICE_LIMIT" class="frog" :style="{ left: g.frogX + 'px', top: ridgeY(g.frogX) + 3 + 'px' }">
       <div :key="'frog' + (events.frog ?? 0)" class="frog-inner" :class="{ hop: events.frog }">
         <svg viewBox="-10 -14 20 15" width="20" height="15">
           <ellipse class="f-body" cy="-4.5" rx="8" ry="5" />
@@ -463,7 +552,7 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
       :key="'drift' + i"
       class="drifter"
       :class="[item.kind, `fall-${season}`]"
-      :style="{ top: item.y + 'px', '--to': width + 'px', animationDuration: item.dur + 's', animationDelay: item.delay + 's' }"
+      :style="{ top: item.y + 'px', '--to': width + 'px', animationDirection: s.airflow.x < 0 ? 'reverse' : 'normal', animationDuration: item.dur / Math.max(0.3, Math.abs(s.airflow.x)) + 's', animationDelay: item.delay + 's' }"
     >
       <svg v-if="item.kind === 'seed'" viewBox="-6 -10 12 12" width="12" height="12"><path d="M0 0V-5M0-5-3.6-7.4M0-5-1.4-9M0-5 1.4-9M0-5 3.6-7.4M0-5-4-5.4M0-5 4-5.4" /></svg>
       <svg v-else viewBox="-1 -6 14 12" width="12" height="10"><path :d="leafPath(12)" /></svg>
@@ -543,46 +632,38 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
       :style="{ left: hedgehogStart + 'px', top: ridgeY(hedgehogStart + 180) - 13 + 'px' }"
     >
       <div class="hedgehog-waddle">
-        <svg viewBox="-16 -15 34 17" width="34" height="17">
-          <path class="h-spines" d="M-14 0-15-4-12-6-13-9-9-10-9-13-5-12-3-15 0-12 3-14 5-11 8-12 9-8 12-7 12-3 13 0Z" />
-          <path class="h-face" d="M8-6C12-7 15-4 17-1.5L16 0H8Z" />
-          <circle class="h-nose" cx="17" cy="-1.6" r=".9" />
-          <circle class="h-eye" cx="12.2" cy="-4.2" r=".7" />
-          <path class="h-feet" d="M-8 0V1.4M-2 0V1.4M4 0V1.4" />
+        <svg viewBox="-17 -17 36 20" width="36" height="20">
+          <path class="h-feet" d="M-10-2v3h1.5M-6-2v2.5h1M3-2v3h1.5M7-2v2.5h1" />
+          <ellipse cx="-1" cy="-5" rx="12" ry="5.4" fill="#dab38a" />
+          <path class="h-spines" d="M-13-2Q-15-3-16-6l2-.1-2-4 3 .6-1-4 3.5 1-1-3 4 1.3-.2-2.6 4 1.8.5-2 3.7 2.2 1-1.8 3 2.7 1.3-1.2Q9-12 10-6C7-1-7 1-13-2Z" />
+          <path d="M-12-9l2 1m1-5 2 2m2 4-2-2m5-4 2 2m-2 4 2 2m3-7 1.5 2M-11-5l2 1" stroke="#d5ac7d" stroke-width="1.2" stroke-linecap="round" />
+          <path class="h-face" d="M5-7Q9-13 14-7L17-4Q14-1 9-1Q5-1 5-7Z" />
+          <circle cx="6.7" cy="-9.6" r="2.3" fill="#955c42" />
+          <circle cx="6.9" cy="-9.5" r="1.3" fill="#e5a07e" />
+          <circle class="h-nose" cx="17" cy="-4" r="1.35" />
+          <circle class="h-eye" cx="12" cy="-6.5" r="1.05" />
         </svg>
       </div>
     </div>
 
-    <div class="garden-light"></div>
+    <div class="garden-light garden-twilight" :style="{ opacity: light.warmth * (1 - light.night) }"></div>
+    <div class="garden-light garden-night" :style="{ opacity: light.night }"></div>
   </div>
 </template>
 
 <style scoped>
 .scene-garden {
-  --hill-back: #e7eee0;
-  --hill-mid: #dbe7d1;
-  --far-tree: #c4d6b9;
-  --ground-top: #cfe1c2;
-  --ground-bottom: #bcd3ae;
-  --grass-0: #9cc386;
-  --grass-1: #86b373;
-  --grass-2: #b2d09a;
   --stem: #7fa06a;
   --bark: #8b6f55;
   --pine: #6d9a72;
   --pine-shade: #5a8661;
-  --canopy-0: #6c9f63;
-  --canopy-1: #80b271;
-  --canopy-2: #9cc786;
-  --shrub: #86ad78;
-  --shrub-hl: #a3c58f;
   --wood: #c4a886;
   --pebble: #cfcbbd;
   --puddle: rgba(140, 172, 200, .5);
+  --ice: #c6dbe1;
   --ripple: rgba(255, 255, 255, .85);
   --snow: #ffffff;
   --paw: rgba(130, 142, 165, .38);
-  --fur: #c4ae95;
   --seed: #bcb6a4;
   --bird: #5d6672;
   --night-light: rgba(64, 76, 140, .14);
@@ -593,43 +674,23 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
   bottom: 0;
   overflow: hidden;
 }
-.season-spring { --grass-0: #a3cd8a; --grass-1: #8cbe78; --grass-2: #bddba2; --canopy-0: #e3b0bf; --canopy-1: #eec3cf; --canopy-2: #f8dde5; }
-.season-summer { --grass-0: #86b873; --grass-1: #6fa463; --grass-2: #9cc786; --ground-top: #c6dcb7; --ground-bottom: #b1cca1; --canopy-0: #5a9558; --canopy-1: #6fa865; --canopy-2: #8dbf7b; }
-.season-autumn { --grass-0: #a8bf7c; --grass-1: #c6bf78; --grass-2: #93b06e; --ground-top: #d7ddb9; --ground-bottom: #c6cea4; --hill-back: #eeecd9; --hill-mid: #e4e3c7; --far-tree: #d6c393; --canopy-0: #c97a3f; --canopy-1: #e0a24b; --canopy-2: #efc46a; --shrub: #c08a58; --shrub-hl: #d6a66a; }
-.season-winter { --grass-0: #a9b8a0; --grass-1: #b8b496; --grass-2: #97aa90; --ground-top: #dde4d8; --ground-bottom: #cbd4c6; --hill-back: #ebefe8; --hill-mid: #e0e6dc; --far-tree: #c3cfc0; --fur: #ddd2c4; --shrub: #6f8e69; --shrub-hl: #82a07b; }
 .dark .scene-garden {
-  --hill-back: #1b241e;
-  --hill-mid: #1f2a22;
-  --far-tree: #18211b;
-  --ground-top: #243427;
-  --ground-bottom: #1b261e;
-  --grass-0: #4c7048;
-  --grass-1: #3f6040;
-  --grass-2: #5a7f52;
   --stem: #4f6c47;
   --bark: #5f4d3d;
   --pine: #3f6447;
   --pine-shade: #34563c;
-  --canopy-0: #3a6339;
-  --canopy-1: #467346;
-  --canopy-2: #548352;
-  --shrub: #46663f;
-  --shrub-hl: #557a4c;
   --wood: #6f5c48;
   --pebble: #3d3f3a;
   --puddle: rgba(90, 120, 150, .38);
+  --ice: #819baf;
   --ripple: rgba(200, 220, 240, .45);
   --snow: #dfe6ef;
   --paw: rgba(20, 26, 36, .35);
-  --fur: #8f7d6a;
   --seed: #d8d4c8;
   --bird: #a3adba;
   --night-light: rgba(10, 16, 40, .18);
   --dusk-light: rgba(150, 90, 60, .10);
 }
-.dark .season-spring { --canopy-0: #8c6170; --canopy-1: #9b707e; --canopy-2: #ab838f; }
-.dark .season-autumn { --grass-0: #6b7a4c; --grass-1: #7d7748; --grass-2: #59704a; --ground-top: #2c3226; --ground-bottom: #21271d; --canopy-0: #84522d; --canopy-1: #9a7036; --canopy-2: #ab8a45; --shrub: #7a5a3a; --shrub-hl: #8c6a45; }
-.dark .season-winter { --grass-0: #55604f; --grass-1: #625f4c; --grass-2: #4b5948; --ground-top: #262c27; --ground-bottom: #1d221e; --shrub: #3d5539; --shrub-hl: #4a6445; }
 
 .garden-svg { position: absolute; left: 0; top: 0; display: block; overflow: visible; }
 .hill-back { fill: var(--hill-back); }
@@ -637,24 +698,28 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
 .far-trees { fill: var(--far-tree); }
 .sapling { animation-duration: 10s; animation-delay: -6s; }
 
-.tree { position: absolute; transform-origin: 50% 100%; animation: tree-sway 12s ease-in-out infinite alternate; will-change: transform; }
+.tree { position: absolute; transform-origin: 50% 100%; transform: rotate(var(--tree-lean)); animation: tree-sway 12s ease-in-out infinite alternate; will-change: transform; }
 .tree > svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .pine { animation-duration: 15s; animation-delay: -4s; }
 .wind-1 .tree { animation-name: tree-sway-wind; animation-duration: 4s; }
 .wind-2 .tree { animation-name: tree-sway-gale; animation-duration: 2.2s; }
 .pine-trunk, .bark { fill: var(--bark); }
 .branch { fill: none; stroke: var(--bark); stroke-width: 2.6; stroke-linecap: round; }
-.twig { fill: none; stroke: var(--bark); stroke-width: 1.4; stroke-linecap: round; }
+.twig { fill: none; stroke: var(--bark); stroke-width: 1; stroke-linecap: round; }
 .pine-body { fill: var(--pine); }
 .pine-shade { fill: var(--pine-shade); }
 .canopy .c0 { fill: var(--canopy-0); }
 .canopy .c1 { fill: var(--canopy-1); }
 .canopy .c2 { fill: var(--canopy-2); opacity: .92; }
-.blossom { fill: #fff6f8; }
+.persimmon-flower { fill: #eee4b4; }
+.cherry-flower { fill: #f6bfce; }
+.cherry-flower:nth-child(3n) { fill: #ffe0e7; }
+.cottage-smoke { fill: none; stroke: #8b918f; stroke-width: 3; opacity: .27; stroke-linecap: round; }
 .persimmon { fill: #e8792f; }
 .calyx { fill: #6b7d3a; }
 .winter-bud { fill: #c94a3e; }
-.snow { fill: var(--snow); opacity: .94; }
+.snow { fill: var(--snow); opacity: calc(.94 * var(--snow-cover)); }
+.sheltered-snow { fill: var(--snow); }
 
 .shrub { fill: var(--shrub); }
 .shrub-hl { fill: var(--shrub-hl); }
@@ -664,7 +729,7 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
 .fence-post, .fence-rail { fill: var(--wood); }
 .fence-rail { opacity: .9; }
 
-.grass-layer { position: absolute; left: 0; transform-origin: 50% 100%; animation: grass-sway 9s ease-in-out infinite alternate; will-change: transform; }
+.grass-layer { position: absolute; left: 0; transform-origin: 50% 100%; transform: skewX(var(--grass-lean)); animation: grass-sway 9s ease-in-out infinite alternate; will-change: transform; }
 .grass-layer svg { display: block; overflow: visible; }
 .layer-1 { animation-duration: 11s; animation-delay: -3s; }
 .layer-2 { animation-duration: 7.5s; animation-delay: -5s; }
@@ -694,9 +759,13 @@ const squirrelRun = computed(() => Math.min(260, props.width - g.value.oak.x + 3
 
 .ground-near { stroke: none; }
 .pebble { fill: var(--pebble); opacity: .8; }
-.snow-blanket { fill: var(--snow); opacity: .92; }
+.snow-blanket { fill: var(--snow); opacity: calc(.92 * var(--snow-cover)); }
 .paw { fill: var(--paw); }
 .puddle { fill: var(--puddle); }
+.ground-leaf { fill: #977449; }
+.ground-leaf.tone-1 { fill: #aa8452; }
+.ground-leaf.tone-2 { fill: #805e45; }
+.dark .ground-leaf { opacity: .62; }
 .ripple { fill: none; stroke: var(--ripple); stroke-width: .8; transform-box: fill-box; transform-origin: center; animation: ripple 2.4s ease-out infinite; opacity: 0; }
 
 .perch { position: absolute; transform: translate(-50%, -100%); }
@@ -806,24 +875,24 @@ html:not(.dark) .firefly { background: #e6d75a; box-shadow: 0 0 6px 2px rgba(214
 .r-nose { fill: #c98b80; }
 .hedgehog { animation: hedgehog-walk 24s linear forwards; }
 .hedgehog-waddle { animation: waddle .5s ease-in-out infinite alternate; }
-.h-spines { fill: #7a6450; }
-.h-face { fill: #d1b896; }
+.h-spines { fill: #79503b; }
+.h-face { fill: #f1cd9d; }
 .h-nose, .h-eye { fill: #2e2620; }
-.h-feet { fill: none; stroke: #5c4a3a; stroke-width: 1; stroke-linecap: round; }
+.h-feet { fill: none; stroke: #67432f; stroke-width: 1.6; stroke-linecap: round; }
 
 /* 夜色与暮色：给整片花园罩一层很淡的光 */
 .garden-light { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 1.2s ease; }
-.phase-night .garden-light { opacity: 1; background: linear-gradient(to bottom, transparent, var(--night-light) 45%); }
-.phase-dusk .garden-light, .phase-dawn .garden-light { opacity: 1; background: linear-gradient(to bottom, transparent, var(--dusk-light) 50%); }
+.garden-night { background: linear-gradient(to bottom, transparent, var(--night-light) 45%); }
+.garden-twilight { background: linear-gradient(to bottom, transparent, var(--dusk-light) 50%); }
 
 .is-paused, .is-paused * { animation-play-state: paused !important; }
 
-@keyframes tree-sway { from { transform: rotate(-.4deg); } to { transform: rotate(.6deg); } }
-@keyframes tree-sway-wind { from { transform: rotate(-.6deg); } to { transform: rotate(1.8deg); } }
-@keyframes tree-sway-gale { from { transform: rotate(.8deg); } to { transform: rotate(3.4deg); } }
-@keyframes grass-sway { from { transform: skewX(-1.6deg); } to { transform: skewX(2deg); } }
-@keyframes grass-sway-wind { from { transform: skewX(1deg); } to { transform: skewX(7deg); } }
-@keyframes grass-sway-gale { from { transform: skewX(5deg); } to { transform: skewX(13deg); } }
+@keyframes tree-sway { from { transform: rotate(calc(var(--tree-lean) - .4deg)); } to { transform: rotate(calc(var(--tree-lean) + .6deg)); } }
+@keyframes tree-sway-wind { from { transform: rotate(calc(var(--tree-lean) - .6deg)); } to { transform: rotate(calc(var(--tree-lean) + .6deg)); } }
+@keyframes tree-sway-gale { from { transform: rotate(calc(var(--tree-lean) - .9deg)); } to { transform: rotate(calc(var(--tree-lean) + .9deg)); } }
+@keyframes grass-sway { from { transform: skewX(calc(var(--grass-lean) - 1deg)); } to { transform: skewX(calc(var(--grass-lean) + 1deg)); } }
+@keyframes grass-sway-wind { from { transform: skewX(calc(var(--grass-lean) - 2deg)); } to { transform: skewX(calc(var(--grass-lean) + 2deg)); } }
+@keyframes grass-sway-gale { from { transform: skewX(calc(var(--grass-lean) - 3deg)); } to { transform: skewX(calc(var(--grass-lean) + 3deg)); } }
 @keyframes ripple { 0% { transform: scale(.2); opacity: .9; } 100% { transform: scale(1.4); opacity: 0; } }
 @keyframes blink { 0%, 93%, 100% { transform: scaleY(0); } 96% { transform: scaleY(1); } }
 @keyframes drip { 0%, 40% { transform: translateY(0); opacity: 0; } 50% { opacity: 1; } 100% { transform: translateY(46px); opacity: 0; } }
@@ -900,10 +969,10 @@ html:not(.dark) .firefly { background: #e6d75a; box-shadow: 0 0 6px 2px rgba(214
 @keyframes leaf-fall {
   0% { transform: translate(0, 0) rotate(0); opacity: 0; }
   6% { opacity: 1; }
-  30% { transform: translate(16px, calc(var(--fall) * .3)) rotate(60deg); }
-  60% { transform: translate(-10px, calc(var(--fall) * .65)) rotate(-30deg); }
-  85% { transform: translate(8px, var(--fall)) rotate(80deg); opacity: 1; }
-  100% { transform: translate(8px, var(--fall)) rotate(80deg); opacity: 0; }
+  30% { transform: translate(calc(12px + var(--leaf-wind) * .3), calc(var(--fall) * .3)) rotate(60deg); }
+  60% { transform: translate(calc(-9px + var(--leaf-wind) * .65), calc(var(--fall) * .65)) rotate(-30deg); }
+  85% { transform: translate(var(--leaf-wind), var(--fall)) rotate(80deg); opacity: 1; }
+  100% { transform: translate(var(--leaf-wind), var(--fall)) rotate(80deg); opacity: 0; }
 }
 @keyframes squirrel-run {
   0% { transform: translate(var(--run), -100%); opacity: 0; }

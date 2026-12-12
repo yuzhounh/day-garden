@@ -261,7 +261,7 @@ onUnmounted(() => {
 <template>
   <div id="today" class="garden-app">
     <div class="ambient-background" aria-hidden="true"></div>
-    <GardenScene :weather="todayWeather" :lat="prefs.selectedCity.lat" />
+    <GardenScene :weather="todayWeather" :weather-days="weatherDays" :lat="prefs.selectedCity.lat" />
     <div class="garden-shell">
       <HeaderHero
         :selected-city="prefs.selectedCity"

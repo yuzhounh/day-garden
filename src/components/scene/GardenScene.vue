@@ -4,6 +4,7 @@ import type { WeatherDay } from '../../types'
 import { useCurrentTime } from '../../services/day'
 import {
   deriveScene,
+  fullSeason,
   sceneEventsFor,
   SCENE_EVENT_DURATION,
   SKY_EVENTS,
@@ -24,7 +25,7 @@ import SceneGarden3D from './SceneGarden3D.vue'
  * 页头是天幕，只放天象与气象（日月星辰、云、风、雨、雷电、雪、雾）；
  * 页底是花园，只放花草树木与飞禽走兽；中间的卡片区不加任何装饰。
  */
-const props = defineProps<{ weather: WeatherDay | null; lat: number }>()
+const props = defineProps<{ weather: WeatherDay | null; weatherDays: WeatherDay[]; lat: number }>()
 
 const SKY_KINDS: SkyKind[] = ['clear', 'partly', 'overcast', 'fog', 'drizzle', 'rain', 'storm', 'snow']
 const PHASES: DayPhase[] = ['dawn', 'day', 'dusk', 'night']
@@ -55,16 +56,20 @@ function readPreview(): Partial<SceneState> | null {
     else if (/^wind[0-2]$/.test(token)) preview.wind = Number(token.slice(4)) as 0 | 1 | 2
     else if (token === 'warm') preview.warm = true
   }
+  if (preview.season) preview.seasonBlend = fullSeason(preview.season)
+  if (preview.wind !== undefined) preview.airflow = { x: [0, 0.5, 0.95][preview.wind]!, z: 0 }
   if (preview.phase) {
     preview.altitude = preview.phase === 'day' || preview.phase === 'night' ? 0.85 : 0.15
     preview.dayProgress = { dawn: 0.04, day: 0.42, dusk: 0.96, night: null }[preview.phase]
+    preview.sunTrack = preview.dayProgress ?? 1
+    preview.horizonMinutes = { dawn: 8, day: 120, dusk: 8, night: -90 }[preview.phase]
   }
   return preview
 }
 const preview = readPreview()
 
 const now = useCurrentTime()
-const state = computed<SceneState>(() => ({ ...deriveScene(now.value, props.weather, props.lat), ...preview }))
+const state = computed<SceneState>(() => ({ ...deriveScene(now.value, props.weather, props.lat, props.weatherDays, preview?.sky), ...preview }))
 
 const host = ref<HTMLElement | null>(null)
 const skySentinel = ref<HTMLElement | null>(null)
@@ -248,7 +253,7 @@ onUnmounted(() => {
           :dark="dark"
           @failed="garden3d = 'failed'"
         />
-        <SceneGarden v-else :width="layout.width" :height="gardenHeight" :state="state" :events="events" :active="groundVisible" />
+        <SceneGarden v-else :width="layout.width" :height="gardenHeight" :state="state" :events="events" :active="groundVisible" :dark="dark" />
       </template>
     </template>
     <div ref="skySentinel" class="scene-sentinel" :style="{ top: 0, height: Math.max(skyHeight, 1) + 'px' }"></div>

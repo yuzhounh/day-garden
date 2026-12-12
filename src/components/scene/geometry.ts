@@ -1,3 +1,5 @@
+import { seasonWeight, smoothRange, type SeasonBlend } from '../../services/scene'
+
 export interface Box { x: number; y: number; w: number; h: number }
 export interface Point { x: number; y: number }
 
@@ -32,6 +34,27 @@ export function seeded(seed: number): () => number {
 }
 
 const r1 = (v: number) => Math.round(v * 10) / 10
+
+// 树种决定大致早晚，个体差异由原有树种子决定。两端都限制在公共的四周窗口内。
+const TREE_TIMING = { oak: -0.12, birch: -0.20, round: 0.12, acacia: -0.03, wutong: 0.22 }
+export type DeciduousKind = keyof typeof TREE_TIMING
+
+export function treeTiming(kind: DeciduousKind, seed: number): number {
+  return TREE_TIMING[kind] + (seeded(seed)() - 0.5) * 0.36
+}
+
+export function treeSeason(blend: SeasonBlend, timing: number): SeasonBlend {
+  if (blend.from === blend.to || (blend.from !== 'winter' && blend.to !== 'winter')) return blend
+  const start = Math.max(0, timing), end = Math.min(1, 1 + timing)
+  const progress = Math.max(0, Math.min(1, (blend.progress - start) / (end - start)))
+  return { ...blend, progress }
+}
+
+export function litterCover(blend: SeasonBlend): number {
+  const autumn = seasonWeight(blend, 'autumn'), winter = seasonWeight(blend, 'winter')
+  // 深秋至初冬积得最多，随后剩下少量褐叶，到春季逐渐消退。
+  return 0.13 * autumn + 0.42 * winter + 2.5 * autumn * winter
+}
 
 /** 问候语与日期卡片并排；窄屏时日期卡片换到问候语下方 */
 export function isWrapped(l: SceneLayout): boolean {
@@ -88,18 +111,19 @@ export interface GardenLayout {
  */
 export function gardenLayout(width: number, height: number): GardenLayout {
   const narrow = width < 600
-  const scale = narrow ? 0.78 : 1
+  const spread = smoothRange(460, 820, width)
+  const scale = 0.78 + 0.22 * spread
   const ridge = height - 46
   const base = ridge + 4
   const oakScale = scale * MAIN_TREE_SCALE
-  const oak = { x: Math.round(width * (narrow ? 0.78 : 0.8)), base }
+  const oak = { x: Math.round(width * (0.78 + 0.02 * spread)), base }
   const pine = { x: Math.round(width * 0.123), base }
-  const fence = { x: Math.round(width * 0.3), w: narrow ? 52 : 76 }
+  const fence = { x: Math.round(width * 0.3), w: 52 + 24 * spread }
   const tallStart = fence.x + fence.w + (narrow ? 8 : 12)
   const tall = (narrow ? [0, 12] : [0, 14, 27]).map(dx => tallStart + dx)
   const shrubs = (narrow ? [0.2] : [0.2, 0.7, 0.93]).map(t => Math.round(width * t))
   // 手机上栅栏、高秆植物、水洼与大树挨得近：水洼靠右且收小，青蛙蹲在水洼右边
-  const puddle = { x: Math.round(width * (narrow ? 0.6 : 0.52)), y: ridge + 13, rx: narrow ? 22 : 32 }
+  const puddle = { x: Math.round(width * (0.6 - 0.08 * spread)), y: ridge + 13, rx: 22 + 10 * spread }
   return {
     ridge,
     scale,

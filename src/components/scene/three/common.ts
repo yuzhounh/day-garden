@@ -45,19 +45,22 @@ export interface FrameLoop {
 /** rAF 帧循环：限制最高帧率；页面隐藏时浏览器自动暂停 rAF */
 export function createLoop(frame: (time: number, dt: number) => void, maxFps: number): FrameLoop {
   let handle = 0
-  let last = 0
+  let last: number | undefined
+  let next = 0
   let time = 0
-  const minStep = 1000 / maxFps - 1
+  const interval = 1000 / maxFps
   const tick = (now: number) => {
     handle = requestAnimationFrame(tick)
-    if (last && now - last < minStep) return
-    const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / maxFps
+    if (last !== undefined && now + 0.5 < next) return
+    // 沿目标时间轴排下一帧，保留高刷屏上不足一次刷新的余量。长停顿后不补帧。
+    const dt = last === undefined ? 1 / maxFps : Math.min(0.1, (now - last) / 1000)
+    next = (last === undefined || now - next >= interval ? now : next) + interval
     last = now
     time += dt
     frame(time, dt)
   }
   return {
-    start() { if (!handle) { last = 0; handle = requestAnimationFrame(tick) } },
+    start() { if (!handle) { last = undefined; handle = requestAnimationFrame(tick) } },
     stop() { cancelAnimationFrame(handle); handle = 0 },
     renderOnce() { frame(time, 0) },
   }
@@ -95,6 +98,7 @@ export function streakTexture(width = 256, height = 16): THREE.CanvasTexture {
 }
 
 export interface Kit {
+  barkGrain: THREE.Texture | null
   /** 低多边形风格的哑光材质（同色共享） */
   matte(color: THREE.ColorRepresentation, options?: { flat?: boolean; side?: THREE.Side }): THREE.MeshLambertMaterial
   /** 椭球部件：低多边形球体按三轴缩放 */
@@ -104,7 +108,7 @@ export interface Kit {
 }
 
 /** 每个 3D 场景各自一套材质缓存，销毁时互不影响 */
-export function createKit(): Kit {
+export function createKit(barkGrain: THREE.Texture | null = null): Kit {
   const cache = new Map<string, THREE.MeshLambertMaterial>()
   const matte: Kit['matte'] = (color, options = {}) => {
     const key = `${new THREE.Color(color).getHexString()}|${options.flat ?? true}|${options.side ?? 0}`
@@ -116,6 +120,7 @@ export function createKit(): Kit {
     return material
   }
   return {
+    barkGrain,
     matte,
     blob(radii, color, at = [0, 0, 0], detail = [8, 6]) {
       const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, detail[0], detail[1]), matte(color))

@@ -25,7 +25,7 @@ let motionQuery: MediaQueryList | null = null
 const body = computed(() => ({ x: props.sun.x, y: props.sun.top + (1 - props.state.altitude) * props.sun.travel, r: props.sun.r }))
 const stateKey = computed(() => {
   const s = props.state
-  return [s.sky, s.phase, s.season, s.wind, s.warm, s.moon.toFixed(2), s.dayProgress?.toFixed(2), props.dark].join('|')
+  return [s.sky, s.phase, s.wind, s.airflow.x, s.airflow.z, s.moon.toFixed(2), s.horizonMinutes.toFixed(0), s.sunTrack.toFixed(3), s.dayProgress === null, props.dark].join('|')
 })
 
 function syncActivity() { world.value?.setActive(props.active && !document.hidden) }

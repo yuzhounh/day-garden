@@ -8,6 +8,8 @@ export interface WeatherDay {
   iconName: string
   tempMax: number
   tempMin: number
+  /** 天气源缺少当天的最高或最低温度。 */
+  temperatureRangeMissing?: boolean
   apparentTempMax: number
   apparentTempMin: number
   precipProb: number
@@ -28,12 +30,14 @@ export interface WeatherDay {
   nowcast?: { time: string; precip: number }[]
   /** 仅今天：请求时刻的实况 */
   current?: CurrentWeather
+  /** 本城市最近一次实际观察到雨、雪的时刻（UTC 毫秒）。 */
+  recentPrecipitation?: { rain?: number; snow?: number }
 }
 
 export interface CurrentWeather {
   weatherCode: number
   /** km/h */
-  windSpeed: number
+  windSpeed?: number
   fetchedAt: number
   /** 城市当地时间，如 2026-10-07T13:45 */
   time?: string
@@ -60,7 +64,7 @@ export interface HourlyWeather {
   /** km/h */
   windSpeed: number
   /** 度，风的来向 */
-  windDir: number
+  windDir?: number
   uv: number
   /** 海平面气压 hPa */
   pressure: number

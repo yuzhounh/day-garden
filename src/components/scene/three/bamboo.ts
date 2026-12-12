@@ -84,20 +84,20 @@ export function makeBambooGrove() {
   blade.dispose()
   return {
     root,
-    fit(camera: THREE.PerspectiveCamera) {
-      // 窄屏只向远处退，让最右一丛出现在左边缘；宽屏保留雪松旁的原始落点。
+    fit(camera: THREE.PerspectiveCamera, offsetX: number) {
+      // 窄屏只向远处退，超宽屏随左岸林木横移。
       const inner = placements[placements.length - 1]!
       const horizontalSlope = Math.tan(camera.fov * Math.PI / 360) * camera.aspect
       const cedar = PINES[0]!
       const cedarSlope = (camera.position.x - cedar.x) / (camera.position.z - cedar.z)
       // 雪松仍在镜头内时，竹丛靠它左侧；窄屏裁掉雪松时，在画面左缘保留竹影。
       const edgeSlope = THREE.MathUtils.clamp(cedarSlope + horizontalSlope * 0.08, horizontalSlope * 0.79, horizontalSlope * 0.92)
-      const depthNeeded = (camera.position.x - inner.x) / edgeSlope
+      const depthNeeded = (camera.position.x - (inner.x + offsetX)) / edgeSlope
       const retreat = Math.max(0, depthNeeded - (camera.position.z - inner.z))
       for (const { clump, x, z, feet } of placements) {
-        const back = z - retreat
-        const base = Math.min(...feet.map(foot => groundHeight(x + foot.x, back + foot.z) - foot.y))
-        clump.position.set(x, base - 0.02, back)
+        const left = x + offsetX, back = z - retreat
+        const base = Math.min(...feet.map(foot => groundHeight(left + foot.x, back + foot.z) - foot.y))
+        clump.position.set(left, base - 0.02, back)
       }
     },
   }

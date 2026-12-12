@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import { type Kit, clamp, easeInOut, lerp, radialTexture, seeded, smoothstep } from './common'
 import { MAIN_TREE_SCALE } from '../geometry'
-import { TREE, groundHeight, riverFlow, riverPoint, trunkRadius } from './garden-models'
+import type { Airflow } from '../../../services/gardenWeather'
+import { TREE, groundHeight, riverFlow, riverPoint, trunkRadius, type Ground } from './garden-models'
 
 /**
  * 花园里的小动物。每只都在三维空间里运动：朝向跟随速度方向，
@@ -104,7 +105,8 @@ export class Squirrel {
 
   /** 树干表面上高度 h 处、在当前一侧（side）的点 */
   private onTrunk(h: number, out: THREE.Vector3) {
-    return out.copy(this.treeBase).addScaledVector(this.side, trunkRadius(h / MAIN_TREE_SCALE) * MAIN_TREE_SCALE + 0.03).setY(this.treeBase.y + h)
+    const radius = trunkRadius(h / MAIN_TREE_SCALE, Math.atan2(this.side.z, this.side.x))
+    return out.copy(this.treeBase).addScaledVector(this.side, radius * MAIN_TREE_SCALE + 0.03).setY(this.treeBase.y + h)
   }
 
   private bezier(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, u: number, out: THREE.Vector3, tangent: THREE.Vector3) {
@@ -221,7 +223,7 @@ export class Butterfly {
   private wings: ReturnType<typeof makeWings>
   private phase: number
   private center: THREE.Vector3
-  private last = new THREE.Vector3()
+  private velocity = new THREE.Vector3()
 
   constructor(kit: Kit, center: THREE.Vector3, colors: [number, number], seed: number) {
     this.center = center
@@ -236,23 +238,25 @@ export class Butterfly {
     this.wings.right.add(hind.right.children[0]!)
     this.object.add(this.wings.left, this.wings.right)
     this.object.scale.setScalar(2)
-    this.object.position.copy(center)
+    this.update(0)
   }
 
   update(time: number) {
     const t = time + this.phase
-    const p = new THREE.Vector3(
+    this.object.position.set(
       this.center.x + Math.sin(t * 0.5) * 1.7 + Math.sin(t * 1.9) * 0.25,
       this.center.y + 0.75 + Math.sin(t * 1.3) * 0.35 + Math.sin(t * 4.1) * 0.08,
       this.center.z + Math.sin(t * 0.37 + 1) * 1.1,
     )
-    const v = p.clone().sub(this.last)
-    this.last.copy(p)
-    this.object.position.copy(p)
-    if (v.lengthSq() > 1e-8) orient(this.object, v, clamp(v.y * 18, -0.4, 0.4))
-    // 每隔一会儿张开翅膀滑翔一下
-    const glide = Math.sin(t * 0.8) > 0.92
-    this.wings.flap(glide ? 0.35 : 0.45 + Math.sin(t * 58) * 0.85)
+    // 取轨迹的瞬时速度，低帧率下保持相同的俯仰角，滑翔前逐渐收住振翅幅度。
+    this.velocity.set(
+      0.85 * Math.cos(t * 0.5) + 0.475 * Math.cos(t * 1.9),
+      0.455 * Math.cos(t * 1.3) + 0.328 * Math.cos(t * 4.1),
+      0.407 * Math.cos(t * 0.37 + 1),
+    )
+    orient(this.object, this.velocity, this.velocity.y * 0.42)
+    const glide = smoothstep(0.79, 0.95, Math.sin(t * 0.8))
+    this.wings.flap(lerp(0.45 + Math.sin(t * 58) * 0.85, 0.35, glide))
   }
 }
 
@@ -417,20 +421,23 @@ export class PerchedBird {
 
   update(time: number, dt: number) {
     // 麻雀：歪头、啄羽；跳一下时张翅转身
-    this.head.rotation.z = Math.sin(time * 0.9) > 0.85 ? -0.5 : 0
+    this.head.rotation.z = -0.5 * smoothstep(0.78, 0.91, Math.sin(time * 0.9))
     this.head.rotation.y = Math.sin(time * 0.6) * 0.5
     if (this.hop >= 0) {
       this.hop += dt
       const u = this.hop / 1.4
       if (u >= 1) { this.hop = -1; this.sparrow.position.set(0, 0, 0); this.sparrow.rotation.y = 0; this.wings.forEach(w => { w.rotation.x = 0 }) }
       else {
-        this.sparrow.position.set(-Math.sin(u * Math.PI) * 0.25, Math.abs(Math.sin(u * Math.PI * 2)) * 0.18, 0)
-        this.sparrow.rotation.y = u < 0.5 ? 0 : Math.PI
-        this.wings.forEach((w, i) => { w.rotation.x = (i ? -1 : 1) * Math.abs(Math.sin(u * Math.PI * 8)) * 0.9 })
+        const step = 1 - Math.abs(2 * u - 1)
+        const turn = smoothstep(0.12, 0.88, step)
+        const lift = 4 * step * (1 - step)
+        this.sparrow.position.set(-turn * 0.25, lift * 0.18, 0)
+        this.sparrow.rotation.y = Math.PI * turn
+        this.wings.forEach((w, i) => { w.rotation.x = (i ? -1 : 1) * lift * (0.62 - 0.28 * Math.cos(step * Math.PI * 6)) })
       }
     }
     // 猫头鹰：每隔几秒眨一次眼
-    const blink = (time % 5.5) > 5.35 ? 1 : 0.001
+    const blink = 0.001 + 0.999 * smoothstep(0, 0.085, 0.1 - Math.abs(time % 5.5 - 5.38))
     this.owlLids.forEach(lid => { lid.scale.y = blink })
     this.owl.rotation.y = Math.sin(time * 0.35) * 0.4
   }
@@ -438,26 +445,58 @@ export class PerchedBird {
 
 /* ———————————————————— 地面上的小动物 ———————————————————— */
 
+type HeightAt = Ground['heightAt']
+
+// 河湾右侧到主树之间，路径始终在栅栏前方。出入草丛时只淡化动物自己的材质。
+function trailFade(group: THREE.Group) {
+  const copies = new Map<THREE.Material, THREE.Material>()
+  group.traverse(node => {
+    if (!(node instanceof THREE.Mesh)) return
+    const source = node.material
+    if (!copies.has(source)) {
+      const local = source.clone()
+      local.transparent = true
+      copies.set(source, local)
+    }
+    node.material = copies.get(source)!
+  })
+  return (opacity: number) => {
+    for (const material of copies.values()) material.opacity = opacity
+  }
+}
+
+const HOP_STARTS = [0.28, 0.86, 1.46, 2.8, 3.39, 4.03, 4.62, 6.18, 6.8, 7.96, 8.56, 9.16]
+
 export class Rabbit {
   object = new THREE.Group()
   private body = new THREE.Group()
+  private ears: THREE.Mesh[] = []
+  private hindFeet: THREE.Mesh[] = []
+  private foreFeet: THREE.Mesh[] = []
+  private fade: (opacity: number) => void
+  private heightAt: HeightAt
   private t = -1
   private dir = 1
   private readonly duration = 10
 
-  constructor(kit: Kit) {
+  constructor(kit: Kit, heightAt: HeightAt) {
+    this.heightAt = heightAt
     const fur = 0xc9b39a
     this.body.add(kit.blob([0.3, 0.2, 0.2], fur, [0, 0.22, 0]))
     this.body.add(kit.blob([0.13, 0.12, 0.11], fur, [0.27, 0.36, 0]))
     for (const s of [1, -1]) {
       const ear = kit.blob([0.04, 0.17, 0.06], fur, [0.24, 0.55, 0.05 * s])
       ear.rotation.z = 0.25
+      this.ears.push(ear)
       this.body.add(ear)
       this.body.add(kit.blob([0.015, 0.015, 0.015], 0x2a221c, [0.36, 0.39, 0.07 * s], [5, 4]))
+      this.hindFeet.push(kit.blob([0.15, 0.07, 0.08], fur, [-0.1, 0.07, 0.1 * s]))
+      this.foreFeet.push(kit.blob([0.08, 0.055, 0.05], fur, [0.19, 0.055, 0.08 * s]))
     }
     this.body.add(kit.blob([0.07, 0.07, 0.07], 0xf6f0e8, [-0.3, 0.27, 0]))
-    this.body.add(kit.blob([0.15, 0.07, 0.08], fur, [-0.1, 0.06, 0.1]), kit.blob([0.15, 0.07, 0.08], fur, [-0.1, 0.06, -0.1]))
+    this.body.add(...this.hindFeet, ...this.foreFeet)
     this.object.add(this.body)
+    this.fade = trailFade(this.object)
     this.object.visible = false
   }
 
@@ -466,63 +505,112 @@ export class Rabbit {
   update(dt: number) {
     if (this.t < 0) return
     this.t += dt
-    const u = this.t / this.duration
-    if (u >= 1) { this.t = -1; this.object.visible = false; return }
-    const x = lerp(-30, 30, u) * this.dir
-    const z = 4.2 + Math.sin(u * 4) * 0.8
-    const hop = this.t * 2.2 % 1
-    const y = groundHeight(x, z) + Math.sin(hop * Math.PI) * 0.32
+    const t = this.t
+    if (t >= this.duration) { this.t = -1; this.object.visible = false; return }
+    // 每串短跳之间停下来听一听。蓄力和落地时脚掌留在原地，腾空段走抛物线。
+    let i = 0
+    while (i + 1 < HOP_STARTS.length && t >= HOP_STARTS[i + 1]!) i++
+    const phase = clamp((t - HOP_STARTS[i]!) / 0.54, 0, 1)
+    const flight = clamp((phase - 0.16) / 0.68, 0, 1)
+    const lift = 4 * flight * (1 - flight)
+    const progress = (i + flight) / HOP_STARTS.length
+    const x = lerp(-2.1, 10.1, this.dir > 0 ? progress : 1 - progress)
+    const z = -0.55 + 0.58 * Math.sin(x * 0.53)
+    const y = this.heightAt(x, z) + lift * (0.26 + 0.07 * Math.sin(i * 2.4))
     this.object.position.set(x, y, z)
-    orient(this.object, new THREE.Vector3(this.dir, 0, Math.cos(u * 4) * 0.2 * this.dir), (0.5 - hop) * 0.5)
+    orient(this.object, new THREE.Vector3(this.dir, 0, 0.3074 * Math.cos(x * 0.53) * this.dir), 0.23 * Math.sin(flight * Math.PI * 2))
+    const bend = Math.sin(Math.PI * Math.min(1, Math.min(phase, 1 - phase) / 0.16))
+    this.body.scale.y = 1 - 0.15 * bend
+    this.ears.forEach((ear, j) => { ear.rotation.z = 0.25 + 0.44 * lift + 0.08 * Math.sin(t * 6 + j) })
+    this.hindFeet.forEach(foot => { foot.position.x = -0.1 - 0.16 * lift * (1 - flight) })
+    this.foreFeet.forEach(foot => { foot.position.x = 0.19 + 0.10 * lift * flight })
+    this.fade(smoothstep(0, 0.34, Math.min(t, this.duration - t)))
   }
 }
 
 export class Hedgehog {
   object = new THREE.Group()
+  private head = new THREE.Group()
+  private feet: THREE.Mesh[] = []
   private t = -1
   private readonly duration = 22
-  private startX = 0
+  private dir = 1
+  private heightAt: HeightAt
+  private fade: (opacity: number) => void
 
-  constructor(kit: Kit) {
-    const spines = new THREE.Mesh(jitterSpiky(), kit.matte(0x6f5a46))
-    spines.scale.set(0.26, 0.17, 0.2)
-    spines.position.y = 0.1
-    spines.castShadow = true
-    this.object.add(spines)
-    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 6), kit.matte(0xd1b896))
-    snout.rotation.z = -Math.PI / 2
-    snout.position.set(0.27, 0.08, 0)
-    this.object.add(snout)
-    this.object.add(kit.blob([0.018, 0.018, 0.018], 0x231d18, [0.35, 0.08, 0], [5, 4]))
+  constructor(kit: Kit, heightAt: HeightAt) {
+    this.heightAt = heightAt
+    // 背和腹都是封闭的椭球，背刺单独长在背面，刺间始终有毛皮衬底。
+    const back = kit.blob([0.316, 0.202, 0.225], 0x79503b, [-0.078, 0.222, 0], [16, 10])
+    const belly = kit.blob([0.305, 0.125, 0.207], 0xdab38a, [0.006, 0.156, 0], [12, 8])
+    this.object.add(belly, back, hedgehogQuills(kit, back))
+
+    this.head.position.set(0.207, 0.192, 0)
+    const fur = 0xf1cd9d
+    this.head.add(kit.blob([0.157, 0.14, 0.15], fur, [0, 0, 0], [12, 8]))
+    const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.108, 0.184, 10), kit.matte(fur))
+    snout.rotation.z = -Math.PI / 2 - 0.3
+    snout.position.set(0.143, -0.034, 0)
+    this.head.add(snout, kit.blob([0.036, 0.031, 0.033], 0x291d1a, [0.236, -0.059, 0]))
+    for (const side of [-1, 1]) {
+      this.head.add(kit.blob([0.054, 0.062, 0.029], 0x8d5a3d, [-0.031, 0.099, 0.116 * side]))
+      this.head.add(kit.blob([0.035, 0.042, 0.017], 0xe5a07e, [-0.026, 0.101, 0.135 * side]))
+      this.head.add(kit.blob([0.024, 0.028, 0.022], 0x22191a, [0.09, 0.023, 0.117 * side]))
+      for (const x of [-0.217, 0.159]) {
+        const foot = kit.blob([0.061, 0.047, 0.044], 0x67432f, [x, 0.047, 0.105 * side])
+        this.feet.push(foot)
+      }
+    }
+    this.object.add(this.head, ...this.feet)
+    this.fade = trailFade(this.object)
     this.object.visible = false
   }
 
-  walk(startX: number) { this.startX = startX; this.t = 0; this.object.visible = true }
+  walk(direction: 1 | -1) { this.dir = direction; this.t = 0; this.object.visible = true }
 
   update(dt: number) {
     if (this.t < 0) return
     this.t += dt
     const u = this.t / this.duration
     if (u >= 1) { this.t = -1; this.object.visible = false; return }
-    const x = this.startX + u * 9
-    const z = 3 + Math.sin(u * 3) * 0.6
-    this.object.position.set(x, groundHeight(x, z) + Math.abs(Math.sin(this.t * 9)) * 0.015, z)
-    orient(this.object, new THREE.Vector3(1, 0, Math.cos(u * 3) * 0.2))
-    this.object.scale.setScalar(Math.min(1, u * 8, (1 - u) * 8))
+    const x = lerp(-1.8, 7.8, this.dir > 0 ? u : 1 - u)
+    const z = 0.05 + Math.sin(x * 0.65) * 0.48
+    const phase = this.t * 8
+    this.object.position.set(x, this.heightAt(x, z), z)
+    orient(this.object, new THREE.Vector3(this.dir, 0, Math.cos(x * 0.65) * 0.312 * this.dir), 0, Math.sin(phase) * 0.04)
+    this.feet.forEach((foot, i) => {
+      const stride = i === 0 || i === 3 ? 1 : -1
+      foot.position.x = (i % 2 ? 0.159 : -0.217) + 0.045 * Math.sin(phase) * stride
+      foot.position.y = 0.047 + 0.034 * Math.max(0, Math.cos(phase) * stride)
+    })
+    this.head.rotation.z = -0.32 * smoothstep(0.42, 1, Math.sin(this.t * 1.7)) + 0.045 * Math.sin(phase * 2)
+    this.fade(smoothstep(0, 0.06, Math.min(u, 1 - u)))
   }
 }
 
-function jitterSpiky(): THREE.BufferGeometry {
-  const geometry = new THREE.IcosahedronGeometry(1, 2)
-  const pos = geometry.getAttribute('position') as THREE.BufferAttribute
+/** 短刺从背部向后倾斜，固定种子让两侧的疏密和颜色自然错开，整片只绘制一次。 */
+function hedgehogQuills(kit: Kit, back: THREE.Mesh) {
+  const count = 106
+  const quills = new THREE.InstancedMesh(new THREE.ConeGeometry(0.043, 0.112, 5), kit.matte(0xffffff), count)
+  const pose = new THREE.Object3D(), axis = new THREE.Vector3(), tint = new THREE.Color()
   const rand = seeded(5)
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i)
-    const k = y > -0.1 ? 1 + rand() * 0.35 : 1
-    pos.setXYZ(i, pos.getX(i) * k, Math.max(-0.2, y) * k, pos.getZ(i) * k)
+  let placed = 0
+  for (let i = 0; i < count; i++) {
+    const y = (i + 0.5) / count, r = Math.sqrt(1 - y * y)
+    const angle = i * 2.4 + rand() * 0.12
+    const x = r * Math.cos(angle), z = r * Math.sin(angle)
+    if (x > 0.62 && y < 0.71) continue
+    axis.set(x - 0.78, y + 0.22, z * 0.8).normalize()
+    pose.scale.set(1, 0.77 + 0.43 * rand(), 1)
+    pose.position.set(x, y, z).multiply(back.scale).add(back.position).addScaledVector(axis, 0.025 * pose.scale.y)
+    pose.quaternion.setFromUnitVectors(UP, axis)
+    pose.updateMatrix()
+    quills.setMatrixAt(placed, pose.matrix)
+    quills.setColorAt(placed++, tint.setHex(rand() < 0.23 ? 0xcfa678 : rand() < 0.5 ? 0x996c4b : 0x6b4431))
   }
-  geometry.computeVertexNormals()
-  return geometry
+  quills.count = placed
+  quills.castShadow = true
+  return quills
 }
 
 /** 青蛙：雨天蹲在荷叶上，偶尔跳到另一片 */
@@ -587,12 +675,12 @@ export class Duck {
   }
 
   private wake = 0
-  update(time: number, dt: number, speed: number) {
-    this.angle += dt * 0.09 * speed
+  update(time: number, dt: number, openChannel: number) {
+    this.angle += dt * 0.09
     // 在下游河湾里顺水漂一段、再逆水游回来，左右换着位置
     const a = this.angle
     const t = 0.62 + 0.28 * (0.5 + 0.5 * Math.sin(a))
-    const p = riverPoint(t, 0.4 * Math.sin(a * 2.3 + 1), 0.05 + Math.sin(time * 1.6 + a) * 0.012)
+    const p = riverPoint(t, 0.4 * openChannel * Math.sin(a * 2.3 + 1), 0.05 + Math.sin(time * 1.6 + a) * 0.012)
     const heading = dt ? p.clone().sub(this.object.position) : riverFlow(t).multiplyScalar(Math.sign(Math.cos(a)))
     const yaw = Math.atan2(-heading.z, heading.x)
     const delta = yaw - this.object.rotation.y
@@ -621,14 +709,16 @@ export class Fish {
     this.object.visible = false
   }
 
-  jump() {
+  jump(openChannel = 1) {
     const t = 0.55 + Math.random() * 0.4
-    this.from.copy(riverPoint(t, (Math.random() - 0.5) * 1.1, 0.02))
+    this.from.copy(riverPoint(t, (Math.random() - 0.5) * 1.1 * openChannel, 0.02))
     this.to.copy(this.from).addScaledVector(riverFlow(t), 0.9)
     this.t = 0
     this.object.visible = true
     this.onSplash(this.from)
   }
+
+  hide() { this.t = -1; this.object.visible = false }
 
   update(dt: number) {
     if (this.t < 0) return
@@ -668,12 +758,12 @@ export class Ripples {
   }
 
   /** 雨天：随机在湖面落下雨点 */
-  rain(intensity: number, dt: number) {
+  rain(intensity: number, dt: number, openChannel = 1) {
     if (intensity <= 0) return
     const expected = intensity * dt * 6
     const count = Math.floor(expected) + (Math.random() < expected % 1 ? 1 : 0)
     for (let k = 0; k < count; k++) {
-      this.spawn(riverPoint(0.35 + Math.random() * 0.65, (Math.random() * 2 - 1) * 0.85, 0), 0.25, 1.1)
+      this.spawn(riverPoint(0.35 + Math.random() * 0.65, (Math.random() * 2 - 1) * 0.85 * openChannel, 0), 0.25 * openChannel, 1.1)
     }
   }
 
@@ -705,6 +795,7 @@ export class Fireflies {
       this.object.add(sprite)
       this.flies.push({ sprite, base, phase: rand() * 20 })
     }
+    this.update(0)
   }
 
   update(time: number) {
@@ -719,16 +810,18 @@ export class Fireflies {
 /** 落叶 / 花瓣：从树冠里飘落，翻转着落地后淡出 */
 export class FallingLeaves {
   object = new THREE.Group()
-  private leaves: { mesh: THREE.Mesh; state: 'idle' | 'wait' | 'fall'; t: number; from: THREE.Vector3; drift: number; spin: number }[] = []
+  private readonly heightAt: typeof groundHeight
+  private leaves: { mesh: THREE.Mesh; state: 'idle' | 'wait' | 'fall' | 'landed'; t: number; from: THREE.Vector3; offset: THREE.Vector2; drift: number; spin: number }[] = []
 
-  constructor(count: number) {
+  constructor(count: number, heightAt = groundHeight) {
+    this.heightAt = heightAt
     const geometry = new THREE.ShapeGeometry(new THREE.Shape().moveTo(0, 0).quadraticCurveTo(0.07, 0.06, 0.16, 0).quadraticCurveTo(0.07, -0.06, 0, 0))
     for (let i = 0; i < count; i++) {
       const mesh = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({ color: 0xdca24a, side: THREE.DoubleSide, transparent: true }))
       mesh.visible = false
       mesh.castShadow = true
       this.object.add(mesh)
-      this.leaves.push({ mesh, state: 'idle', t: 0, from: new THREE.Vector3(), drift: 0, spin: 0 })
+      this.leaves.push({ mesh, state: 'idle', t: 0, from: new THREE.Vector3(), offset: new THREE.Vector2(), drift: 0, spin: 0 })
     }
   }
 
@@ -738,6 +831,7 @@ export class FallingLeaves {
       if (leaf.state !== 'idle' || n >= count) continue
       leaf.state = 'wait'
       leaf.t = -n * 0.7
+      leaf.offset.set(0, 0)
       leaf.from.copy(from).add(new THREE.Vector3((Math.random() - 0.5) * 2.4, Math.random() * 0.6, (Math.random() - 0.5) * 1.4))
       leaf.drift = 0.6 + Math.random() * 1.2
       leaf.spin = 2 + Math.random() * 3
@@ -746,24 +840,35 @@ export class FallingLeaves {
     }
   }
 
-  update(dt: number, wind: number) {
+  update(dt: number, air: Airflow) {
     for (const leaf of this.leaves) {
       if (leaf.state === 'idle') continue
+      const material = leaf.mesh.material as THREE.MeshLambertMaterial
       leaf.t += dt
       if (leaf.t < 0) continue
+      if (leaf.state === 'landed') {
+        // 落地后停在原处，片刻后融入季节性积叶。
+        material.opacity = Math.max(0, 1 - Math.max(0, leaf.t - 3) / 3)
+        if (material.opacity === 0) { leaf.state = 'idle'; leaf.mesh.visible = false }
+        continue
+      }
       leaf.state = 'fall'
-      const ground = groundHeight(leaf.from.x, leaf.from.z) + 0.03
       const fall = leaf.t * 0.55
+      leaf.offset.x += air.x * leaf.drift * 0.90 * dt
+      leaf.offset.y += air.z * leaf.drift * 0.90 * dt
+      const x = leaf.from.x + Math.sin(leaf.t * 1.7) * 0.30 + leaf.offset.x
+      const z = leaf.from.z + Math.cos(leaf.t * 1.3) * 0.18 + leaf.offset.y
+      const ground = this.heightAt(x, z) + 0.012
       const y = Math.max(ground, leaf.from.y - fall)
-      const landed = y <= ground
-      const x = leaf.from.x + Math.sin(leaf.t * 1.7) * 0.35 + leaf.t * (0.1 + wind) * leaf.drift
       leaf.mesh.visible = true
-      leaf.mesh.position.set(x, y, leaf.from.z + Math.cos(leaf.t * 1.3) * 0.2)
-      if (!landed) leaf.mesh.rotation.set(leaf.t * leaf.spin, leaf.t * 1.3, Math.sin(leaf.t * 3) * 0.8)
-      else leaf.mesh.rotation.set(-Math.PI / 2, 0, leaf.mesh.rotation.z)
-      const material = leaf.mesh.material as THREE.MeshLambertMaterial
-      material.opacity = landed ? Math.max(0, material.opacity - dt * 0.4) : 1
-      if (landed && material.opacity <= 0) { leaf.state = 'idle'; leaf.mesh.visible = false; material.opacity = 1 }
+      leaf.mesh.position.set(x, y, z)
+      material.opacity = 1
+      if (y > ground) leaf.mesh.rotation.set(leaf.t * leaf.spin, leaf.t * 1.3, Math.sin(leaf.t * 3) * 0.8)
+      else {
+        leaf.mesh.rotation.set(-Math.PI / 2, 0, leaf.mesh.rotation.z)
+        leaf.state = 'landed'
+        leaf.t = 0
+      }
     }
   }
 }
@@ -797,7 +902,6 @@ export class Smoke {
   enabled = false
   private readonly lifetime = 5.6
   private elapsed = 0
-  private breeze = 0
 
   /** 夜里炊烟偏暗，不在暗处发白 */
   setTint(color: number) { this.puffs.forEach(p => (p.sprite.material as THREE.SpriteMaterial).color.setHex(color)) }
@@ -815,10 +919,8 @@ export class Smoke {
     }
   }
 
-  update(dt: number, wind: number, still = false) {
+  update(dt: number, air: Airflow) {
     if (!this.enabled) { this.object.visible = false; return }
-    if (!this.object.visible || still) this.breeze = wind
-    else this.breeze = lerp(this.breeze, wind, 1 - Math.exp(-dt * 0.85))
     this.object.visible = true
     this.elapsed += dt
     for (const puff of this.puffs) {
@@ -828,18 +930,18 @@ export class Smoke {
       // 先靠浮力竖直上升；烟团脱离烟口后，侧风才逐渐接管。
       const driftAge = Math.max(0, (u - 0.19) / 0.81)
       const gust = 1 + 0.18 * Math.sin(birth * 0.82)
-      const downwind = driftAge * driftAge * (2 - driftAge) * (0.25 + this.breeze * 6.2 * gust)
+      const downwind = driftAge * driftAge * (2 - driftAge) * 3.9 * gust
       const spread = smoothstep(0.20, 0.92, u)
       const roll = Math.sin(birth * 1.3 + u * 3.6) + 0.36 * Math.sin(birth * 0.67 - u * 5.2)
-      const x = downwind + spread * (roll * 0.52 + puff.variation * 0.32)
+      const x = air.x * downwind + spread * (roll * 0.30 + puff.variation * 0.20)
       const y = 2.95 * u * (1.20 - 0.20 * u) - 0.10 * (1 - spread)
-      const z = spread * (0.21 * Math.sin(birth * 0.86 + u * 3.2) + puff.variation * 0.14)
+      const z = air.z * downwind + spread * (0.17 * Math.sin(birth * 0.86 + u * 3.2) + puff.variation * 0.12)
       puff.sprite.position.set(x, y, z)
       const billow = spread * (1.08 + 0.16 * roll + puff.variation * 0.32)
       puff.sprite.scale.set(0.41 + 0.38 * u + 1.40 * billow, 0.44 + 0.54 * u + 0.77 * billow, 1)
       puff.sprite.material.rotation = puff.variation * 1.7 + spread * 0.55 * roll
       const density = smoothstep(0, 0.055, u) * (1 - smoothstep(0.22, 1, u))
-      puff.sprite.material.opacity = density * (0.83 + puff.variation * spread * 0.16)
+      puff.sprite.material.opacity = density * (0.57 + puff.variation * spread * 0.12)
     }
   }
 }
@@ -849,6 +951,7 @@ export class Dragonfly {
   object = new THREE.Group()
   private wings: THREE.Group[] = []
   private target = new THREE.Vector3()
+  private center = riverPoint(0.75, 0, 0.9)
   private hold = 0
 
   constructor(kit: Kit) {
@@ -868,21 +971,21 @@ export class Dragonfly {
       this.wings.push(hinge)
       this.object.add(hinge)
     }
-    this.object.position.copy(riverPoint(0.75, 0, 0.9))
-    this.target.copy(this.object.position)
+    this.object.position.copy(this.center)
+    this.target.copy(this.center)
   }
 
   update(time: number, dt: number) {
     this.hold -= dt
     if (this.hold <= 0) {
-      this.hold = 1.5 + Math.random() * 2.5
+      this.hold += 1.5 + Math.random() * 2.5
       this.target.copy(riverPoint(0.6 + Math.random() * 0.35, (Math.random() * 2 - 1) * 0.9, 0.6 + Math.random() * 0.8))
+      orient(this.object, this.target.clone().sub(this.center))
     }
-    const before = this.object.position.clone()
-    this.object.position.lerp(this.target, 1 - Math.exp(-dt * 3))
-    this.object.position.y += Math.sin(time * 7) * 0.003
-    const v = this.object.position.clone().sub(before)
-    if (v.lengthSq() > 1e-6) orient(this.object, v)
+    // 悬停起伏叠加在飞行轨迹上，不逐帧累加到下次的位置。
+    this.center.lerp(this.target, 1 - Math.exp(-dt * 3))
+    this.object.position.copy(this.center)
+    this.object.position.y += Math.sin(time * 7) * 0.028
     this.wings.forEach((hinge, i) => { hinge.rotation.x = Math.sin(time * 70 + i) * 0.5 * (hinge.userData.side as number) })
   }
 }
